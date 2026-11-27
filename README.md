@@ -1,14 +1,14 @@
 # Post-fire Soil Microbiome Functional Core
 
-Reproducible workflows for analyzing post-fire soil microbiomes using 16S rRNA amplicon sequencing. This repository integrates taxonomic composition, functional prediction, environmental drivers, microbial association networks, functional module inference, and core microbiome identification to investigate ecological reorganization after wildfire in pine-oak forest soils from northeastern Mexico. 【1-01c1ba\|8】【2-1e1dc9】【3-9a29f9】【4-e84a5b】【5-7aada9】【6-d714e3】
+Reproducible workflows for analyzing post-fire soil microbiomes using 16S rRNA amplicon sequencing. This repository integrates taxonomic composition, functional prediction, environmental drivers, microbial association networks, functional module inference, and core microbiome identification to investigate ecological reorganization after wildfire in pine-oak forest soils from northeastern Mexico.
 
 ## Associated manuscript
 
-**Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes**. 【1-01c1ba\|1】
+**Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes**. 
 
 ## Study overview
 
-Wildfire can alter microbial community composition without necessarily changing ecosystem functional potential. This project combines taxonomic analyses, enzyme prediction, combinatorial optimization, and ecological network inference to identify microbial taxa contributing to nutrient cycling and occupying central positions within post-fire microbial communities. 【1-01c1ba\|8】【1-01c1ba\|39】
+Wildfire can alter microbial community composition without necessarily changing ecosystem functional potential. This project combines taxonomic analyses, enzyme prediction, combinatorial optimization, and ecological network inference to identify microbial taxa contributing to nutrient cycling and occupying central positions within post-fire microbial communities.
 
 The workflow integrates:
 
@@ -19,7 +19,7 @@ The workflow integrates:
 - Environmental driver identification using RDA
 - Functional module inference using mEQO
 - Network reconstruction using SPIEC-EASI
-- Functional core microbiome identification following Toju et al. (2020) 【6-d714e3】【2-1e1dc9】【4-e84a5b】【3-9a29f9】【5-7aada9】【1-01c1ba\|48】
+- Functional core microbiome identification following Toju et al. (2020) 
 
 ---
 
@@ -83,7 +83,7 @@ Raw FASTQ
         └── Core microbiome candidates
 ```
 
-This structure follows the analytical sequence described in the manuscript. 【1-01c1ba\|17】【2-1e1dc9】【3-9a29f9】【4-e84a5b】【5-7aada9】【6-d714e3】
+This structure follows the analytical sequence described in the manuscript. 
 
 ---
 
@@ -130,7 +130,7 @@ This structure follows the analytical sequence described in the manuscript. 【1
 | mEQO | Functional module prediction |
 | igraph | Network analysis and visualization |
 
-【6-d714e3】【2-1e1dc9】【3-9a29f9】【4-e84a5b】【5-7aada9】
+
 
 ---
 
@@ -144,7 +144,7 @@ Input datasets include:
 - PICRUSt2 enzyme predictions
 - Functional category annotations
 
-Processed datasets generated during the workflow are deposited in the `results/` directory. 【2-1e1dc9】【4-e84a5b】【5-7aada9】【6-d714e3】
+Processed datasets generated during the workflow are deposited in the `results/` directory. 
 
 ---
 
@@ -154,13 +154,14 @@ If you use this repository, please cite:
 
 Rivas-Morales SE et al.
 
-*Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes*. 【1-01c1ba\|1】
+*Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes*. 
 
 ---
 
 ## Contact
 
-Sandra Elena Rivas-Morales  
+Sandra Elena Rivas-Morales 
+rivasel.m@gmail.com
 Universidad Autónoma de Nuevo León (UANL)  
 Faculty of Biological Sciences  
 Mexico
@@ -168,4 +169,4 @@ Mexico
 Corresponding author of the associated manuscript:
 
 Mayra A. Gomez-Govea  
-mayra.gomezgv@uanl.edu.mx 【1-01c1ba\|2】
+mayra.gomezgv@uanl.edu.mx 
