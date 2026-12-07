@@ -67,6 +67,7 @@ Raw FASTQ
 04_functional_modules.Rmd
     │
     ├── Figure 7
+    ├── Supplementary Table 4
     └── mEQO_result.csv
     │
     ▼
