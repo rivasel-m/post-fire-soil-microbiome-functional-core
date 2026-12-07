@@ -1,0 +1,262 @@
+---
+title: "03. Environmental Drivers of Functional Composition"
+author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+# Overview
+
+This workflow evaluates the relationship between
+predicted enzyme composition and environmental
+variables.
+
+Redundancy Analysis (RDA) was used to identify
+the physicochemical variables that best explain
+variation in predicted EC profiles.
+
+Outputs from this workflow reproduce Figure 5
+of the manuscript.
+
+# Manuscript Mapping
+
+Results
+
+Enzymes and Their Association with Environmental Variables
+
+Main Figure
+
+Figure 5
+
+Analysis
+
+- Hellinger transformation
+- Redundancy Analysis (RDA)
+- Forward model selection
+- Permutation tests
+
+
+# Objectives
+
+1. Build an EC abundance matrix per sample.
+
+2. Evaluate associations between EC composition
+   and environmental variables.
+
+3. Select the most parsimonious explanatory model.
+
+4. Identify environmental drivers of predicted
+   metabolic functions.
+
+
+# Input Files
+
+| File | Description |
+|----------|----------|
+| EC_NoSin.csv | Enzyme abundance matrix per sample |
+| sample_metadata.csv | Sample metadata and physicochemical parameters |
+
+
+#######################################################
+# LOAD PACKAGES
+#######################################################
+
+library(tidyverse)
+
+library(vegan)
+
+library(ggplot2)
+
+
+#######################################################
+# LOAD DATA
+#######################################################
+
+```{r}
+#Enzyme abundance matrix per sample
+EC_NoSin <- read.csv(
+  "EC_NoSin.csv"
+)
+# metadata
+metadata <- read.csv(
+  "sample_metadata.csv"
+)
+rownames(metadata) <- metadata$SAMPLE_ID
+
+
+```
+
+
+# Environmental Data Preparation
+#### EC data preparation
+```{r}
+# pivot wider
+ECxSamRDA <- EC_NoSin %>%
+  dplyr::select(SAMPLE_ID, EC, ECxSamp_sum) %>%
+  tidyr::pivot_wider(
+    names_from = EC,
+    values_from = ECxSamp_sum,
+    values_fill = 0
+  )
+
+#define sample names
+rownames(ECxSamRDA) <- ECxSamRDA$SAMPLE_ID
+
+head(ECxSamRDA)
+
+```
+
+### Reorder metadata according to abundance table
+we also need to be sure than metadata sample names and EC abundance sample names are in the same order, and transform EC data in order to smooth data for linear analysis.
+```{r}
+
+
+metadata <- metadata[rownames(ECxSamRDA), ]
+head(metadata)
+
+# name order
+identical(rownames(ECxSamRDA), rownames(metadata))
+
+#Delate the names column
+ECxSamRDA$SAMPLE_ID <- NULL
+metadata$SAMPLE_ID <- NULL
+
+
+
+```
+
+## Hellinger Transformation
+
+EC abundance data were Hellinger-transformed
+to reduce the influence of highly abundant enzymes
+and make the data suitable for linear ordination.
+
+```{r}
+
+EC_hell <- decostand(ECxSamRDA, method = "hellinger")
+head(EC_hell)
+
+```
+
+## Check for most parsimonious model
+ordiR2step() is specifically designed to build a parsimonious RDA model by selecting only the variables that contribute significantly to explaining the response matrix.
+
+### define a model with no predictors and your full model
+```{r}
+
+# Null model (intercept only)
+rda_null <- rda(EC_hell ~ 1, data = metadata)
+
+
+# Full model
+rda_full <- rda(
+  EC_hell ~ SITE + CONDITION + VEGETATION +
+    ELEVATIONm + DISTANCEtoPATH +
+    pH + HUMIDITY + ORG_MAT +
+    SALINITY + AD,
+  data = metadata
+)
+
+```
+
+### Calculate the adjusted R2
+
+```{r}
+
+RsquareAdj(rda_full)
+
+```
+
+### RUN ordiR2step()
+
+```{r}
+
+rda_selected <- ordiR2step(
+  rda_null,
+  scope = formula(rda_full),
+  direction = "forward",
+  permutations = 999
+)
+
+
+```
+
+## Selected Environmental Variables
+
+Forward model selection identified:
+
+- Elevation
+- Soil bulk density (AD)
+- Soil pH
+
+as the variables providing the most parsimonious
+explanation of EC composition.
+
+##########################################################
+### REDUNDANCY ANALYSIS
+##########################################################
+```{r}
+rda_modelEC <- rda(EC_hell ~ ., data = metadata)
+#Some constraints or conditions were aliased because they were redundant. This can happen if terms are constant or linearly dependent (collinear): ‘SAND’
+summary(rda_modelEC)
+
+
+```
+
+
+### Global significance test
+```{r}
+
+anova(rda_selected, permutations = 999)
+
+```
+the global significance test indicate that the physicochemical parameters do explain the variance in metabolic profiles.
+
+#### Marginal effects
+```{r}
+anova(rda_selected, by = "margin", permutations = 999)
+
+```
+
+##########################################################
+# Figure 5
+##########################################################
+Redundancy analysis of environmental variables
+associated with EC composition.
+
+```{r}
+plot(rda_selected, scaling = 2, display = c("sites", "bp"))  # scaling=2 es más apropiado para relaciones especies-ambiente
+
+plot(rda_selected,
+     scaling = 2,
+     type = "n")        # Draw empty axes
+
+# Add sample points
+points(rda_selected,
+       display = "sites",
+       scaling = 2,
+       pch = 19,
+       col = "steelblue")
+
+# Add environmental arrows
+text(rda_selected,
+     display = "bp",
+     scaling = 2,
+     col = "red",
+     cex = 1.2)
+
+
+```
+
+
+## Interpretation
+
+Environmental variables explained a larger proportion
+of variation in EC composition than wildfire condition.
+
+Elevation, soil bulk density (AD), and pH showed the
+strongest associations with predicted enzyme profiles.

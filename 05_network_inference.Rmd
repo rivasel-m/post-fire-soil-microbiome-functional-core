@@ -1,0 +1,282 @@
+---
+title: "05. Microbial Network Inference"
+author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+# Overview
+
+This workflow reconstructs microbial association
+networks from post-fire soil bacterial communities
+using SPIEC-EASI.
+
+Networks are inferred independently for burned and
+unburned soils and subsequently converted into
+adjacency matrices used for functional core
+microbiome identification.
+
+Outputs generated in this workflow reproduce
+Figure 6 and provide the network structures
+required for downstream analyses.
+
+# Objectives
+
+1. Build condition-specific microbial association
+   networks.
+
+2. Infer ecological interactions using the
+   SPIEC-EASI MB approach.
+
+3. Compare network structure between burned and
+   unburned soils.
+
+4. Export adjacency matrices for downstream
+   functional core microbiome analyses.
+   
+
+# Input Files
+
+| File | Description |
+|----------|----------|
+| taxNoSingle.csv | Filtered taxonomic abundance matrix from Script 01 |
+| sample_metadata.csv | Sample metadata |
+
+
+### LOAD PACKAGES
+```{r}
+# install packages:
+# Rtool --> for compiling
+# https://cran.r-project.org/bin/windows/Rtools/rtools45/rtools.html --> exe file 
+install.packages("pkgbuild")
+pkgbuild::check_build_tools()
+
+# Install package SpiecEasi --> analysis
+if (!require("remotes", quietly = TRUE)) install.packages("remotes")
+
+remotes::install_github("zdk123/SpiecEasi") #this needs compiler Rtools
+
+#Install package igraph --> visualization
+install.packages("igraph")
+
+```
+
+
+
+## Introduction 
+
+This analysis is performed with a dataset generated in collaboration with the Conservation lab at the UANL. The Dataset consist of 16 samples of soil microbiome, assessed by the 16S molecular marker V3-V4, and processed with Dada2 pipeline in R. 
+output files:
+- ASV table
+- tax_id 
+- BIOM file
+- RepSeq 
+For the analysis of the interaction network we selected the Sparse InversE Covariance estimation for Ecological Association and Statistical Inference (SpiecEasi.v2.1.1) package in R (CITE).
+
+```{r}
+# load libraries
+library(SpiecEasi)
+library(igraph)
+library(Matrix)
+library(ggplot2)
+library(phyloseq)
+library(dplyr)
+
+```
+
+Normalization is performed internally with SPIEC-EASI.the next steps, assuming you are working with a real dataset would be:
+1) clr transformation
+2) Inverse covariance estimation along a lambda (sparsity) path
+3) Stability selection using the StARS criterion
+4) Evaluate performance
+
+Data type required for the analysis is the ASV/OTU count data, where rows represent OTU counts and columns samples. The raw data was generated using illumina platforms and processed with DADA2 pipeline for pair end sequences. Since we obtained a single ASV table for all samples it is necessary to separate samples by condition and sampling site.
+
+# PYLOSEQ option
+
+For this analysis we created a phyloseq object from the Dada2 pipeline result, after the quality check and triming. We aggregated the ASV into families.
+
+
+```{r}
+#load data
+ps_familySoil
+
+#subseting
+#BURNED
+ps_burned <- subset_samples(ps_familySoil, CONDITION == "BURNED")
+ps_burned <- prune_taxa(taxa_sums(ps_burned) > 0, ps_burned)
+ps_burned
+
+
+```
+
+```{r}
+#UNBURNED
+ps_unburned <- subset_samples(ps_familySoil, CONDITION == "UNBURNED")
+ps_unburned <- prune_taxa(taxa_sums(ps_unburned) > 0, ps_unburned)
+ps_unburned
+
+```
+
+
+Then we proceed with the main analysis by condition.
+#BURNED
+
+```{r}
+#main analysis and visualizing
+# MB
+psBRse.mb <- spiec.easi(ps_burned, method='mb', lambda.min.ratio=1e-4,
+                           nlambda=20, pulsar.params=list(rep.num=50))
+
+psBR.ig.mb <- adj2igraph(getRefit(psBRse.mb),  vertex.attr=list(name=taxa_names(ps_burned)))
+
+plot_network(psBR.ig.mb, ps_burned, type='taxa', color="Phylum")
+```
+
+```{r}
+# 1. Count edges
+ecount(psBR.ig.mb)
+
+```
+
+```{r}
+# 2. Show first 10 edges (if any)
+E(psBR.ig.mb)[1:10]
+
+```
+
+
+#Glasso method
+```{r}
+#glasso
+
+psBRse.gl <- spiec.easi(ps_burned, method='glasso', lambda.min.ratio=1e-4,
+                           nlambda=20, pulsar.params=list(rep.num=50))
+
+psBR.ig.gl <- adj2igraph(getRefit(psBRse.gl),  vertex.attr=list(name=taxa_names(ps_burned)))
+
+plot_network(psBR.ig.mb, ps_burned, type='taxa', color="Phylum")
+
+
+```
+
+#Extract precision matrix
+
+```{r}
+#BURNED
+BRAdj.mb <- getRefit(psBRse.mb)
+dim(BRAdj.mb)
+class(BRAdj.mb)
+sum(BRAdj.mb) / 2
+
+```
+this returns a sparse matrix with entries of 0-1, its symmetric and the dimensions depend on the number of taxa.
+
+Now convert to standard R matrix
+```{r}
+BRAdjmb_mat <- as.matrix(BRAdj.mb)
+diag(BRAdjmb_mat) <- 0
+head.matrix(BRAdjmb_mat)
+
+```
+
+# Asign taxa names
+```{r}
+rownames(BRAdjmb_mat) <- colnames(BRAdjmb_mat) <- V(psBR.ig.mb)$name
+head.matrix(BRAdjmb_mat)
+```
+
+#Save for downstream analyses
+```{r}
+write.csv(BRAdjmb_mat, "BR.binMBmat.csv")
+saveRDS(BRAdjmb_mat, "BR.binMBmat.rds")
+
+```
+
+
+# UNBURNED
+
+```{r}
+#main analysis and visualizing
+# MB
+psUNBse.mb <- spiec.easi(ps_unburned, method='mb', lambda.min.ratio=1e-2,
+                           nlambda=20, pulsar.params=list(rep.num=50))
+
+psUNB.ig.mb <- adj2igraph(getRefit(psUNBse.mb),  vertex.attr=list(name=taxa_names(ps_unburned)))
+
+plot_network(psUNB.ig.mb, ps_unburned, type='taxa', color="Phylum")
+
+```
+
+
+```{r}
+# 1. Count edges
+ecount(psUNB.ig.mb)
+
+```
+
+```{r}
+# 2. Show first 10 edges (if any)
+E(psUNB.ig.mb)[1:10]
+
+
+```
+
+#glasso method
+```{r}
+#glasso
+
+psUNBse.gl <- spiec.easi(ps_unburned, method='glasso', lambda.min.ratio=1e-1,
+                           nlambda=20, pulsar.params=list(rep.num=50))
+
+# review the results
+psUNBse.gl
+
+#construct the graphical representation
+psUNB.ig.gl <- adj2igraph(getRefit(psUNBse.gl),  vertex.attr=list(name=taxa_names(ps_unburned)))
+#plot
+plot_network(psUNB.ig.gl, ps_unburned, type='taxa', color="Phylum")
+
+
+
+```
+
+In this case, it was not possible to represent the graphic model of the network since the lambda value was too strict, and the total number of edges were 0. No partial correlations were detected.
+
+# Extract precision matrix
+
+```{r}
+#BURNED
+UNBAdj.mb <- getRefit(psUNBse.mb)
+dim(UNBAdj.mb)
+class(UNBAdj.mb)
+sum(UNBAdj.mb) / 2
+
+```
+this returns a sparse matrix with entries of 0-1, its symmetric and the dimensions depend on the number of taxa.
+
+Now convert to standard R matrix
+```{r}
+UNBAdjmb_mat <- as.matrix(UNBAdj.mb)
+diag(UNBAdjmb_mat) <- 0
+head.matrix(UNBAdjmb_mat)
+
+```
+
+# Asign taxa names
+```{r}
+rownames(UNBAdjmb_mat) <- colnames(UNBAdjmb_mat) <- V(psUNB.ig.mb)$name
+head.matrix(UNBAdjmb_mat)
+```
+
+#Save for downstream analyses
+```{r}
+write.csv(UNBAdjmb_mat, "UNB.binMBmat.csv")
+saveRDS(UNBAdjmb_mat, "UNB.binMBmat.rds")
+
+```
+

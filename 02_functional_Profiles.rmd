@@ -1,0 +1,768 @@
+---
+title: "02. Functional Profiles and Enzyme Composition"
+author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+# Overview
+
+This workflow evaluates predicted metabolic functions
+associated with post-fire soil bacterial communities.
+
+Functional profiles were inferred from enzyme commission
+(EC) predictions and summarized into nutrient-cycling
+functional categories.
+
+Analyses include:
+
+- EC filtering
+- Functional category abundance
+- Functional composition
+- Differential abundance
+- Environmental associations
+
+# Manuscript Mapping
+
+Results
+
+2.2 Functional Prediction and Enzyme Profiles
+
+Main Figures
+
+Figure 3
+PCoA of EC profiles
+
+Figure 4
+Functional category abundance
+
+Figure 5
+RDA of environmental drivers
+
+Supplementary Figures
+
+Supplementary Figure 6
+Differential abundance of enzymes
+
+Supplementary Figure 7
+Functional category comparisons
+
+
+# Objectives
+
+1. Reconstruct predicted enzyme abundance profiles.
+
+2. Compare predicted functional composition among
+   burned and unburned soils.
+
+3. Identify enzymes associated with
+   nutrient-cycling processes.
+
+4. Evaluate differential abundance of
+   predicted enzymes.
+
+5. Determine environmental factors correlated to
+   enzymatic composition.
+
+
+# Input Files
+  
+| File | Description |
+|----------|----------|
+| ASV_long.csv | Filtered ASV abundance table after copy-number correction, singleton removal and prevalence filtering. |
+| taxID.SOIL | Taxonomic classification table including the Last Taxonomic Category (LTC). |
+| sample_metadata.csv | Sample metadata and environmental variables. |
+| EC_predicted.tsv | Enzyme abundance associated with each ASV, predicted with PICRUSt2. |
+| ECxSamp.csv | Predicted enzyme abundances aggregated per sample. |
+| FunctionalCategories.csv | Functional category reference table used to group enzymes into ecological processes. |
+
+## Data dependencies
+
+This workflow uses the outputs generated in:
+
+01_taxonomic_composition.Rmd
+
+Required outputs:
+
+- ASV_long.csv
+- taxID.SOIL
+
+
+# Output Files
+
+| File | Description |
+|--------|--------|
+| ModulePredictionData.csv | Master enzyme-sequence dataset |
+| FunCat.csv | Functional category abundance |
+| EC_ALDEx2.csv | Enzyme differential abundance |
+| Supplementary_Figure_6.png | Enzyme ALDEx2 visualization
+
+#######################################################
+# LOAD PACKAGES
+#######################################################
+
+library(tidyverse)
+library(ggpubr)
+library(dplyr)
+library(stringr)
+
+library(vegan)
+library(ggplot2)
+library(tidyr)
+library(ggrepel)
+
+library(ALDEx2)
+
+
+#######################################################
+# LOAD INPUT DATA
+#######################################################
+
+### Metadata
+```{r}
+
+metadata <- read.csv(
+  "data/metadata/sample_metadata.csv"
+)
+
+head(metadata)
+
+```
+
+### Filtered ASV dataset
+```{r}
+ASV_long <- read.csv(
+  "ASV_long.csv"
+)
+
+head(ASV_long)
+```
+
+### Taxonomic Classification
+```{r}
+
+taxID.SOIL <- read.csv(
+  "taxID.SOIL"
+)
+
+head(taxID.SOIL)
+
+```
+
+### EC Predictions
+```{r}
+ECs <- read.delim(
+  "EC_predicted.tsv",
+  header = TRUE,
+  check.names = FALSE
+)
+#transform to long format
+ECs <- ECs %>%
+  pivot_longer(
+    cols = -ASV,
+    names_to = "EC",
+    values_to = "abundance"
+  )
+
+#CLEAN the table
+ECs <- ECs %>%
+  filter(abundance > 0)
+
+head(ECs)
+
+```
+
+### EC Abundance per Sample
+
+```{r}
+ECsxSamp <- read.csv(
+  "ECxSamp.csv",
+  check.names = FALSE
+)
+ECsxSamp <- ECsxSamp %>%
+  pivot_longer(
+    cols = -c('EC', description),  
+    names_to = "sample",                
+    values_to = "abundance"             
+    )
+
+head(ECsxSamp)
+
+```
+
+### Functional Categories
+Enzymes were assigned to six functional categories
+associated with nutrient cycling and post-fire soil recovery.
+
+The reference classification was compiled from
+Vietorisz et al. (2025) and is provided in
+Supplementary Table 2.
+
+Functional categories included:
+
+- Ammonification
+- Ammonification–Nitrification
+- Ammonification–Phosphate Change
+- Nitrification
+- Phosphate Change
+- Degradation of PAHs
+
+The complete enzyme list is provided in
+Supplementary Table 2.
+
+```{r}
+KeyEC <- read.csv(
+  "FunctionalCategories.csv"
+)
+
+#add prefix for search:
+KeyEC$enzyme <- paste0("EC:", KeyEC$enzyme)
+
+#normalize the trunc EC
+
+KeyEC <- KeyEC %>%
+  mutate(EC_norm = ifelse(str_detect(enzyme, "^EC:\\d+\\.\\d+\\.\\d+$"),
+                          paste0(enzyme, "."), enzyme))
+
+head(KeyEC)
+
+ table(
+     str_detect(
+         KeyEC$EC_norm,
+         "\\.$"
+     )
+ )
+
+```
+
+
+#######################################################
+# Functional Category Assignment
+#######################################################
+
+Predicted enzyme profiles were filtered to retain only
+enzymes associated with nutrient cycling and PAH
+degradation processes.
+
+This workflow reproduces:
+- Supplementary Table 3
+
+## Separate Truncated and Exact EC Identifiers
+
+Functional categories include both:
+
+- complete EC identifiers (e.g. EC:1.1.1.1)
+- truncated identifiers representing enzyme families
+  (e.g. EC:1.1.1.)
+
+These groups are processed independently to maximize
+enzyme recovery.
+
+```{r}
+trunc_EC <- KeyEC %>% filter(str_detect(EC_norm, "\\.$"))
+
+exact_EC <- KeyEC %>% filter(!str_detect(EC_norm, "\\.$"))
+
+head(trunc_EC)
+head(exact_EC)
+
+```
+
+## Recover Enzymes from Truncated EC Identifiers
+Search enzymes with trunc numbers ("EC:1.1.1").
+```{r}
+
+EC_trunc <- ECsxSamp %>%
+  dplyr::filter(
+    stringr::str_detect(
+      EC,
+      paste0("^(", paste(trunc_EC$EC_norm, collapse = "|"), ")")
+    )
+  ) %>%
+  dplyr::mutate(
+    EC_parent = stringr::str_extract(EC, "^EC:\\d+\\.\\d+\\.\\d+\\.")
+  ) %>%
+  dplyr::distinct(EC, EC_parent) %>%
+  dplyr::left_join(
+    trunc_EC %>% dplyr::select(EC_norm, FunCat),
+    by = c("EC_parent" = "EC_norm")
+  )
+
+head(EC_trunc)
+
+
+```
+
+## Recover Exact EC Identifiers
+Add the exact coincidences ("EC:1.1.1.1")
+```{r}
+
+EC_exact <- ECsxSamp %>%
+  dplyr::filter(EC %in% exact_EC$EC_norm) %>%
+  dplyr::select(EC) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(EC_parent = EC) %>%
+  dplyr::left_join(
+    exact_EC %>% dplyr::select(EC_norm, FunCat),
+    by = c("EC_parent" = "EC_norm")
+  )
+
+head(EC_exact)  
+
+```
+
+## Merge Functional Assignments
+
+Results from exact and truncated matching were merged
+to generate the final enzyme selection table.
+
+```{r}
+EC_filt <- bind_rows(EC_trunc, EC_exact) %>%
+  distinct(EC, EC_parent, FunCat)
+
+
+head(EC_filt)
+
+```
+
+#######################################################
+# SUMMARY OF SELECTED ENZYMES
+#######################################################
+```{r}
+
+EC_filt %>%
+  count(
+    FunCat,
+    name = "n_enzymes"
+  ) %>%
+  arrange(
+    desc(n_enzymes)
+  )
+
+```
+
+###########################################################
+# Functional Category Abundance
+###########################################################
+
+Functional abundances were calculated by combining:
+
+1. Adjusted ASV abundance per sample.
+2. Predicted enzyme abundance per ASV.
+3. Functional category assignment.
+
+The resulting dataset was used to:
+
+- reconstruct enzyme abundances per sample
+- calculate functional category abundance
+- generate inputs for mEQO analyses
+
+### ADD EC ABUNDANCE PER ASV 
+
+```{r}
+EC_filt <- EC_filt %>%
+  left_join(ECs, by = "EC")
+
+head(EC_filt)
+```
+
+### ADD FILTERED ASV ABUNDANCE
+
+```{r}
+EC_filt <- ASV_long %>%
+  left_join(EC_filt, by = "ASV")
+
+head(EC_filt)
+
+```
+
+## Sequence Contribution to Functional Profiles
+
+```{r}
+
+EC_filt <- EC_filt %>%
+  mutate(ECxsample = AdjAbun * abundance)
+
+head(EC_filt)
+
+```
+
+
+### ADD TAXONOMIC INFORMATION
+
+```{r}
+EC_filt <- EC_filt %>%
+  left_join(
+    taxID.SOIL,
+    by = "ASV"
+  ) %>%
+  filter(
+    AdjAbun > 0
+  )
+
+head(EC_filt)
+
+```
+
+#######################################################
+# EXPORT MODULE PREDICTION DATASET
+#######################################################
+
+```{r}
+#save file of the master table
+write.csv(EC_filt, "ModulePredictionData.csv") 
+
+```
+
+
+# Functional Category Summarization
+
+### SUMMARIZE FUNCTIONAL CATEGORIES
+
+```{r}
+
+FunCat <- EC_filt %>%
+ group_by(FunCat, SAMPLE_ID) %>%
+  summarise(EC_abun = sum(ECxsample),
+            .groups = "drop") %>%
+  pivot_wider(
+    names_from = SAMPLE_ID,
+    values_from = EC_abun,
+    values_fill = 0  
+  )
+
+head(FunCat)
+
+
+```
+###########################################################
+# EXPORT FUNCTIONAL CATEGORIES
+###########################################################
+
+```{r}
+# write table
+write.csv(FunCat, "FunCat.csv")
+
+```
+
+###########################################################
+# Functional Composition
+###########################################################
+To evaluate whether the overall enzymatic composition differed among samples, all predicted EC abundances were integrated into a sample-by-enzyme matrix.
+
+Community dissimilarity was evaluated using the Bray-Curtis index followed by Principal Coordinates Analysis (PCoA) and PERMANOVA.
+
+
+## Prepare EC abundance matrix 
+### Filter EC abundance using retained ASVs
+```{r}
+
+# filter EC with ASV without singletons:
+EC_NoSin <- ASV_long %>%
+  left_join(ECs, by = "ASV")
+
+head(EC_NoSin)
+
+# Calculate abundance of EC per sample
+EC_NoSin <- EC_NoSin %>%
+  mutate(ECxSamP = AdjAbun * abundance)
+
+head(EC_NoSin)
+
+
+
+# normalize data
+EC_norm <- EC_NoSin %>%
+  # 1. Collapse by sample and EC
+  group_by(SAMPLE_ID, EC) %>%
+  summarise(ECxSamp_sum = sum(ECxSamP, na.rm = TRUE), .groups = "drop") %>%
+  
+  # 2. Normalize within each sample
+  group_by(SAMPLE_ID) %>%
+  mutate(NormEC = ECxSamp_sum / sum(ECxSamp_sum)) %>%
+  ungroup() 
+
+# pivot wider
+EC_norm <- EC_norm %>%
+  dplyr::select(SAMPLE_ID, EC, NormEC) %>%
+  tidyr::pivot_wider(
+    names_from = EC,
+    values_from = NormEC,
+    values_fill = 0
+  )
+
+# set row names 
+
+EC_norm <- EC_norm %>%
+  as.data.frame() %>%
+  column_to_rownames("SAMPLE_ID") %>%
+  as.matrix()
+
+```
+
+# Bray-Curtis Dissimilarity
+
+Sample dissimilarity was estimated using Bray-Curtis
+distances calculated from normalized EC abundance
+profiles.
+
+```{r}
+
+#### Compute Bray-Curtis dissimilarity matrix ####
+EC_BCdiss <- vegdist(EC_norm, method = "bray")
+
+EC_BCdiss
+
+
+#### VISUALIZACIÓN ####
+#Plot a heatmap of the Bray-Curtis dissimilarity matrix
+heatmap(as.matrix(EC_BCdiss), 
+        main = "EC Bray-Curtis Dissimilarity Heatmap", 
+        col = colorRampPalette(c("white", "red"))(100), 
+        scale = "none")
+
+```
+
+
+# Principal Coordinates Analysis
+
+Ordination was performed using Bray-Curtis
+dissimilarity matrices to evaluate similarities
+among enzymatic profiles.
+
+```{r}
+## Compute PCoA
+ECpcoa_result <- cmdscale(EC_BCdiss, k = 2, eig = TRUE)
+
+## extract coordinates
+ECpcoa_df <- as.data.frame(ECpcoa_result$points)
+
+# Extract eigenvalues and calculate the variance
+ECeig_values <- ECpcoa_result$eig
+ECpcoa_variance <- ECeig_values / sum(ECeig_values) * 100  
+
+ECpc1_variance <- round(ECpcoa_variance[1], 2)
+ECpc2_variance <- round(ECpcoa_variance[2], 2)
+
+```
+
+### Prepare plotting table
+```{r}
+# join metadata
+ECpcoa_df$SAMPLE_ID <- rownames(ECpcoa_df)  
+ECpcoa_df <- merge(ECpcoa_df, metadata, by = "SAMPLE_ID")  
+```
+
+### Asign colors and tags 
+```{r}
+
+colnames(ECpcoa_df) <- c("PCoA1", "PCoA2")
+
+rownames(ECpcoa_df) <- rownames(EC_NoSin)
+
+# Color by condition
+colores <- c("BURNED" = "#A32129", "UNBURNED" = "#597C3A")
+
+# dots for site
+formas <- c("EPF" = 16, "IPF" = 17, "LPF" = 18)  
+
+```
+
+###########################################################
+# Figure 3
+###########################################################
+Principal Coordinates Analysis (PCoA) of EC
+composition based on Bray-Curtis dissimilarity.
+
+```{r}
+
+ggplot(ECpcoa_df, aes(x = PCoA1, y = PCoA2, color = CONDITION, shape = as.factor(SITE))) +
+  geom_point(size = 4) +  # Puntos 
+  geom_text_repel(aes(label = SAMPLE_ID), size = 3, max.overlaps = Inf) +  # Nombres de muestra arriba del punto
+  scale_color_manual(values = colores) +
+  scale_shape_manual(values = formas) +
+  labs(x = paste("PCoA1 (", ECpc1_variance , "%)", sep = ""),
+       y = paste("PCoA2 (", ECpc2_variance, "%)", sep = ""),
+       title = "EC PCoA of Bray-Curtis Dissimilarity",
+       color = "Condition", shape = "Sites") +
+  theme_minimal()
+
+```
+
+
+# PERMANOVA
+
+Permutational multivariate analysis of variance
+(PERMANOVA) was used to evaluate differences among:
+
+- wildfire conditions
+- time-since-fire categories
+
+
+```{r}
+
+EC_Cpermanova_res <- adonis2(EC_BCdiss ~ CONDITION, data = metadata, permutations = 999) #Pr(>F) = 0.792
+EC_Spermanova_res <- adonis2(EC_BCdiss ~ SITE, data = metadata, permutations = 999) #Pr(>F) = 0.657
+
+# see results
+print(EC_Cpermanova_res)
+print(EC_Spermanova_res)
+
+```
+
+## Interpretation
+
+Predicted EC composition remained relatively stable
+among wildfire conditions and post-fire categories.
+
+These results support the hypothesis of functional
+redundancy, where taxonomic turnover does not
+necessarily translate into major changes in predicted
+metabolic composition.
+
+
+# Differential Abundance of Enzymes
+
+Differential abundance analysis was performed on the
+filtered enzyme abundance matrix using ALDEx2.
+
+The objective was to identify enzymes significantly
+associated with burned or unburned soils.
+
+This section reproduces:
+
+- Supplementary Figure 6
+
+
+## COLLAPSE EC ABUNDANCE BY SAMPLE
+
+```{r}
+
+# Collapse by sample and EC
+
+EC_NoSin <- EC_NoSin %>%
+  group_by(SAMPLE_ID, EC) %>%
+  summarise(ECxSamp_sum = sum(ECxSamP, na.rm = TRUE), .groups = "drop")
+
+
+# pivot wider
+EC_xSamNoSin <- EC_NoSin %>%
+  select(SAMPLE_ID, EC, ECxSamp_sum) %>%
+  pivot_wider(
+    names_from = EC,
+    values_from = ECxSamp_sum,
+    values_fill = 0
+  )
+
+head(EC_xSamNoSin)
+
+```
+##########################################################
+## Extract EC_NoSin table
+##########################################################
+input file for 03_environmental_drivers
+```{r}
+write.csv(
+  EC_NoSin,
+  "EC_NoSin.csv"
+)
+
+```
+
+
+
+
+## ALDEx2 INPUT PREPARATION
+
+```{r}
+
+#store samples names order
+sample_names <- EC_xSamNoSin$SAMPLE_ID
+
+#define row names
+rownames(EC_xSamNoSin) <- EC_xSamNoSin$SAMPLE_ID
+
+#remove sample column
+EC_xSamNoSin <- EC_xSamNoSin[, -1]
+
+#transpose
+EC_xSamNoSin <- t(EC_xSamNoSin)
+
+#recover sample names
+colnames(EC_xSamNoSin) <- sample_names
+
+#verify dimentions
+dim(EC_xSamNoSin)
+head(EC_xSamNoSin)
+
+
+```
+
+### VERIFY SAMPLE ORDER
+
+```{r}
+
+all(colnames(EC_xSamNoSin) %in% rownames(metadata))
+
+```
+
+
+## CONDITION VECTOR
+
+```{r}
+condition <- metadata[sample_names, "CONDITION"]
+condition
+
+```
+
+## ALDEx2 Analysis
+### CLR TRANSFORMATION
+
+```{r}
+
+EC_xSamNoSin <- round(EC_xSamNoSin)
+
+aldex_data <- aldex.clr(EC_xSamNoSin, condition, mc.samples = 128, denom = "all") 
+
+```
+
+### DIFFERENTIAL TESTS
+```{r}
+# Calcular los efectos diferenciales
+aldex_effects <- aldex.effect(aldex_data)
+
+#PRUEBA T de Welch (para dos grupos)
+aldex_test <- aldex.ttest(aldex_data, paired = FALSE)
+
+# Unir ambas tablas en una sola
+aldex_results <- cbind(aldex_effects, aldex_test)
+
+head(aldex_results)
+
+```
+
+#######################################################
+# SIGNIFICANT ENZYMES
+#######################################################
+```{r}
+#resumen de taxones significativos
+significativos <- aldex_results[aldex_results$we.eBH < 0.5, ]
+print(significativos)
+
+```
+
+# Supplementary Figure 6
+
+Differential abundance analysis of filtered enzymes
+between burned and unburned soils.
+```{r}
+
+### VISUALIZACION ###
+aldex.plot(aldex_results, type = "MA")
+
+```
+

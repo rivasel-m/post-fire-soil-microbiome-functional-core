@@ -1,0 +1,933 @@
+---
+title: "06. Core Microbiome Identification"
+author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+# Overview
+
+This workflow integrates functional module predictions
+and microbial association networks to identify taxa
+that simultaneously contribute to ecosystem functions
+and occupy ecologically central positions within the
+microbial community.
+
+Functional relevance was inferred using mEQO results,
+whereas network importance was estimated through
+functional coreness derived from SPIEC-EASI networks.
+
+Outputs from this workflow reproduce Figure 8 and
+Supplementary Tables 5–6.
+
+# Manuscript Mapping
+
+Results
+
+Functional Core Microbiome
+
+Main Figure
+
+Figure 8
+
+Supplementary Outputs
+
+Supplementary Table 5
+Supplementary Table 6
+
+# Objectives
+
+1. Integrate mEQO functional modules and SPIEC-EASI
+   network topology.
+
+2. Quantify functional contribution of individual taxa.
+
+3. Identify taxa with elevated functional coreness.
+
+4. Compare functional core microbiomes between burned
+   and unburned soils.
+
+5. Generate the candidate list of functional core taxa.
+
+# Input Files
+
+| File | Description |
+|----------|----------|
+| mEQO_result.csv | Functional module membership matrix |
+| BR.binMBmat.csv | Burned network adjacency matrix |
+| UNB.binMBmat.csv | Unburned network adjacency matrix |
+| sample_metadata.csv | Sample metadata |
+
+# PACKAGES
+```{r}
+library(tidyverse)
+library(ggpubr)
+library(dplyr)
+library(SpiecEasi)
+library(visNetwork)
+library(Matrix)
+library(ggplot2)
+library(phyloseq)
+library(igraph)
+
+# Differential analisis
+library(ALDEx2) #install with biomanager if needed
+
+# Core microbiome
+library(igraph)
+library(foreach)
+source("C:/Users/selri/Documents/DOCTORADO/networks/toju2020_scripts/Supplementary.Data.S1/functions.R")
+
+
+```
+
+
+For the ASV abundance, we cleaned singletons and data with prevalence lower than 10% in the samples. We also added the Last Taxonomic Category (LTC) to reduce dimentionality and avoid losing to much resolution.
+```{r}
+#Import data
+ASV_noSing <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/CoreMicrobiomes/taxNoSingle.csv", check.names = FALSE, header = TRUE)
+
+head(ASV_noSing)
+
+```
+
+
+The functional Modules were predicted using the ASV abundances collapsed by the LTC and the CAM-GA method with the mEQO package. It also required the sum of the total abundance per Functional category (6 categories), considering all the enzymes that participate in those processes, their abundance per ASV, and the abundance of the ASV per sample (after singleton and low-prevalence cleaning). the following table has a unic value per LTC and functional category, representing the association to the functional category variation.
+
+```{r}
+FunCat <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/FunCat_modules/mEQO_result.csv")
+
+head(FunCat)
+
+```
+
+The next step is to separate files into ASV_table, Taxonomy, and add metadata to conform the phyloseq object. Remember to define row names and transform to matrix.
+
+a) ASV
+```{r}
+asv_tab <- ASV_noSing %>%
+  select(ASV, contains("Site"))
+#define rownames
+row.names(asv_tab) <- asv_tab$ASV
+#remove character columns and convert to matrix
+asv_tab <- as.matrix(asv_tab[ , -1])
+
+
+
+# CONVERT to psd object
+otu <- otu_table(asv_tab, taxa_are_rows = TRUE)
+
+head(asv_tab)
+
+```
+
+b) taxonomy
+```{r}
+Tax_ID <- ASV_noSing %>%
+  select(-contains("Site"))
+
+#define rownames
+row.names(Tax_ID) <- Tax_ID$ASV
+# delete ASV column and convert to matrix
+Tax_ID <- as.matrix(Tax_ID[ , -1])
+
+# CONVERT to psd object
+Tax_ID <- tax_table(Tax_ID)
+
+
+head(Tax_ID)
+
+
+```
+
+c) Metadata
+```{r}
+#import metadata
+metadata <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/sample_metadata.csv")
+metadata <- metadata %>%
+  dplyr::select(SAMPLE_ID, SITE, CONDITION)
+
+#define sample names
+rownames(metadata) <- metadata$SAMPLE_ID
+metadata$SAMPLE_ID <- NULL
+
+  
+head(metadata)
+
+#transform to phyloseq object
+metadata <- sample_data(metadata)  # Si tienes un metadata
+# Asegúrate que ambas tablas tienen los mismos nombres
+all(sample_names(otu) %in% sample_names(metadata))  # TRUE
+
+
+```
+
+#### Build phyloseq object
+```{r}
+PHYLsoil <- phyloseq(otu, Tax_ID, metadata)
+PHYLsoil
+
+```
+
+d) Partial Correlation matrix
+```{r}
+# BURNED
+Br_net <- read.csv(
+  "C:/Users/selri/Documents/DOCTORADO/networks/BR.binMBmat.csv",
+  row.names = 1,
+  check.names = FALSE
+)
+
+# convert to numeric matrix
+Br_net <- as.matrix(Br_net)
+mode(Br_net) <- "numeric"
+
+
+
+#UNBURNED
+
+Un_net <- read.csv(
+  "C:/Users/selri/Documents/DOCTORADO/networks/UNB.binMBmat.csv",
+  row.names = 1,
+  check.names = FALSE
+)
+
+# convert to numeric matrix
+Un_net <- as.matrix(Un_net)
+mode(Un_net) <- "numeric"
+
+```
+
+# Partial correlation with SIEC-EASI
+For the analysis of the interaction network we selected the Sparse InversE Covariance estimation for Ecological Association and Statistical Inference (SpiecEasi.v2.1.1) package in R.
+
+Normalization is performed internally with SPIEC-EASI.the next steps, assuming you are working with a real dataset would be:
+1) clr transformation
+2) Inverse covariance estimation along a lambda (sparsity) path
+3) Stability selection using the StARS criterion
+4) Evaluate performance
+
+Aggraegate ASV into families
+
+```{r}
+#PHYLsoil <- tax_glom(PHYLsoil, taxrank = "Genus_filled")
+PHYLsoil
+
+```
+
+subset by condition:
+BURNED
+```{r}
+ps_burned <- subset_samples(PHYLsoil, CONDITION == "BURNED")
+ps_burned <- prune_taxa(taxa_sums(ps_burned) > 0, ps_burned)
+ps_burned
+
+```
+
+FILTER TAXA BY VARIABILITY
+```{r}
+#RETURN TO DATAFRAME
+#X <- as.data.frame(otu_table(ps_burned))
+#if (taxa_are_rows(ps_burned)) X <- t(X)
+
+#var_taxa <- apply(X, 2, var)
+
+#X_var <- X[, var_taxa > quantile(var_taxa, 0.5)]
+
+#head(X_var)
+
+```
+PRUNE TAXA
+```{r}
+
+#ps_burned <- prune_taxa(colnames(X_var), ps_burned)
+#ps_burned
+
+```
+
+UNBURNED
+```{r}
+
+#UNBURNED
+ps_unburned <- subset_samples(PHYLsoil, CONDITION == "UNBURNED")
+ps_unburned <- prune_taxa(taxa_sums(ps_unburned) > 0, ps_unburned)
+ps_unburned
+
+
+```
+
+
+### Modeling and visualizing
+#### BURNED
+Glasso method
+```{r}
+#glasso
+
+psBRse.gl <- spiec.easi(ps_burned, method='glasso', lambda.min.ratio=1e-4,
+                           nlambda=20, pulsar.params=list(rep.num=50)) #inicio 6:30 pm 07.05.26 - termino 6:30 am 08.05.26
+
+
+```
+
+Count & show edges
+```{r}
+psBR.ig.gl <- adj2igraph(getRefit(psBRse.gl),  vertex.attr=list(name=taxa_names(ps_burned)))
+
+ecount(psBR.ig.gl)
+
+#Show first 10 edges (if any)
+E(psBR.ig.gl)[1:10]
+
+```
+Visualization
+```{r}
+#graph
+plot_network(psBR.ig.gl, ps_burned, type='taxa', color="Phylum")
+
+```
+Extract precision matrix
+```{r}
+#BURNED
+BRAdj.gl <- getRefit(psBRse.gl)
+dim(BRAdj.gl)
+class(BRAdj.gl)
+sum(BRAdj.gl) / 2
+
+head(BRAdj.gl)
+
+```
+this returns a sparse matrix with entries of 0-1, its symmetric and the dimensions depend on the number of taxa.
+
+Now convert to standard R matrix
+```{r}
+BRAdjmb_mat <- as.matrix(BRAdj.mb)
+diag(BRAdjmb_mat) <- 0
+head.matrix(BRAdjmb_mat)
+
+```
+
+Asign taxa names
+```{r}
+rownames(BRAdjmb_mat) <- colnames(BRAdjmb_mat) <- V(psBR.ig.mb)$name
+head.matrix(BRAdjmb_mat)
+
+```
+
+Save for downstream analyses
+```{r}
+write.csv(BRAdjmb_mat, "BR.binMBmatNOSING.csv")
+#saveRDS(BRAdjmb_mat, "BR.binMBmatNOSING.rds")
+
+```
+
+
+# DIFFERENTIAL ANALYSIS of taxa abundance (LTC) by ALDEx and DeSeq2
+### Import data
+```{r}
+
+DifAna <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/taxDifAna.csv", header = TRUE, check.names = FALSE)
+
+#store samples names order
+sample_names <- DifAna$Sample
+
+#remove sample column
+DifAna <- DifAna[, -1]
+
+#transpose
+DifAna <- t(DifAna)
+
+#recover sample names
+colnames(DifAna) <- sample_names
+
+#verify dimentions
+dim(DifAna)
+head(DifAna)
+
+```
+
+Verify matching names in abundance table and metadata:
+```{r}
+
+all(colnames(DifAna) %in% rownames(metadata))
+
+
+```
+
+
+Establish vector of the condition per sample:
+```{r}
+condition <- metadata[sample_names, "CONDITION"]
+condition
+
+```
+Convert table to aldex object. ALDEx2 needs decimals-free numbers, and our taxonomy abundance data come from an ASV abundance data adjusted by number of copies of 16s gene, therefore, it is natural to have dacimals. we need to round the decimal first. 
+```{r}
+#round data
+DifAna <- round(DifAna)
+
+aldex_data <- aldex.clr(DifAna, condition, mc.samples = 128, denom = "all") #argumento "all" considera todos los taxones para normalizar. mc.samples = 128 es un parametro basico, se puede aumentar si los resultados no muestran dif. sig.
+#aldex_data <- aldex.clr(DifAna, condition, mc.samples = 128, denom = "iqlr") #argumento "iqlr" solo considera los taxones con menor variabilidad.
+
+head(DifAna)
+
+```
+### ALDEx2 analysis
+```{r}
+# Calcular los efectos diferenciales
+aldex_effects <- aldex.effect(aldex_data)
+
+#PRUEBA T de Welch (para dos grupos)
+aldex_test <- aldex.ttest(aldex_data, paired = FALSE)
+
+# Unir ambas tablas en una sola
+aldex_results <- cbind(aldex_effects, aldex_test)
+
+head(aldex_results)
+
+```
+for future analysis, we extracted the association results:
+```{r}
+aldex_CORE <- aldex_results %>%
+  select(rab.win.BURNED, rab.win.UNBURNED)
+
+#convert rownames to column
+aldex_CORE <- aldex_CORE %>%
+  tibble::rownames_to_column(var = "LTC")
+
+head(aldex_CORE)
+
+```
+
+
+significant taxa
+```{r}
+#resumen de taxones significativos
+significativos <- aldex_results[aldex_results$we.eBH < 0.5, ]
+print(significativos)
+
+```
+
+#### VISUALIZATION
+```{r}
+
+### VISUALIZACION ###
+#VOLCANO plot (dispersion de efectos vs significancia)
+aldex.plot(aldex_results, type = "MA")
+
+```
+
+
+
+# CORE MICROBIOME ANALYSIS
+
+### BURNED
+#### Data preparation
+##### METADATA
+
+```{r}
+# Tax_id
+META_br <- as.data.frame(tax_table(ps_burned))
+
+# Save ASV names as a column
+META_br <- rownames_to_column(META_br, var = "ASV")
+head(META_br)
+
+#jOIN with FunCat
+
+META_br<- META_br %>%
+  left_join(FunCat, by = "Genus_filled")
+head(META_br)
+
+#join with differential abundance 
+# Rename LTC to match Genus_filled
+aldex_CORE <- aldex_CORE %>%
+  rename(Genus_filled = LTC)
+
+# Left join: keep all rows from META_br
+META_br <- META_br %>%
+  left_join(aldex_CORE, by = "Genus_filled")
+
+#fill NA values
+META_br[, 9:14][is.na(META_br[, 9:14])] <- 0
+
+head(META_br)
+
+```
+
+##### network data
+
+```{r}
+# Create a vector with the name of the high prevalence data:
+seq_vector <- unique(META_br$ASV)
+
+# find intersection between seq_vector and matrix names
+seq_keep <- intersect(seq_vector, rownames(Br_net))
+
+length(seq_keep)
+
+# Filter network
+mat_BR <- Br_net[seq_keep, seq_keep]
+
+
+head(mat_BR)
+
+```
+#### Setting parameters
+
+```{r}
+
+n.core.candidates <- 5
+n.functions <- 6
+#start.phenotype <- 15
+#n.phenotype <- 2
+alpha <- c(1, 1, 1, 1, 1, 1) # functional desirability
+beta <- c(2, 2, 2, 2, 3, 2) # functional redundancy parameter
+color.order <- c("red", "dodgerblue3", "forestgreen", "purple", "yellow", "orange", "cyan", "chocolate4", "antiquewhite", "lightpink")
+
+
+```
+
+adjust metadata to network dimentions and set the name of the df
+```{r}
+
+# filter
+otu.info_BR <- META_br[META_br$ASV %in% rownames(mat_BR), ]
+
+#reorder
+otu.info_BR <- otu.info_BR[match(rownames(mat_BR), otu.info_BR$ASV), ]
+
+#PRESERVE SEQ NAMES
+BR.otu.info.selected <- c()
+for (i in 1:ncol(mat_BR)){
+  BR.otu.info.selected <- rbind(BR.otu.info.selected, subset(otu.info_BR, otu.info_BR[,1]==colnames(mat_BR)[i]))
+}
+
+head(otu.info_BR)
+
+```
+
+#### Analysis
+##### create Igraph object
+
+```{r}
+
+BR.ig.mb.positive <- graph_from_adjacency_matrix(
+  mat_BR,
+  mode = "undirected",
+  diag = FALSE
+)
+
+gBR <- BR.ig.mb.positive
+vBR <- components(gBR)
+vBR$csize
+
+```
+get the largest connected graph
+```{r}
+BR.larg.comp <- which.max(vBR$csize)
+
+g1BR <- induced_subgraph(graph = gBR, vids = which(vBR$membership == BR.larg.comp))
+
+g1BR
+
+
+```
+
+Sinchronize with metadata
+
+```{r}
+#Sinchronize metadata
+BR.otu.info.selected.g1 <- BR.otu.info.selected[which(vBR$membership == BR.larg.comp),]
+
+memb.g1BR <- community.imp(g1BR)
+memb.info.g1BR <- cbind(BR.otu.info.selected.g1, memb.g1BR)
+
+memb.info.g1BR
+
+```
+
+#### FUNCTIONAL CORENESS ANALYSIS
+
+Select fucntional columns
+```{r}
+#Select functional columns
+fBR <- BR.otu.info.selected.g1[, c(
+  "AmNit",
+  "Nit",
+  "Amn",
+  "PhoC",
+  "dPAHs",
+  "AmnPho"
+)]
+fBR
+```
+
+The original Toju script expect binary traits. It is necesary to convert functional scores to binary
+```{r}
+
+fBR <- ifelse(fBR > 0, 1, 0)
+
+fBR <- as.matrix(fBR)
+
+fBR
+```
+Set gamma and delta
+```{r}
+# set gamma and delta
+bBR <- func.btw.final(
+  g1BR,
+  fBR,
+  alpha,
+  beta,
+  gamma = 1,
+  delta = 0
+)
+
+bBR
+```
+write table with results
+```{r}
+otu.info.selected.posi.g1BR <- transform(BR.otu.info.selected.g1, module = memb.g1BR, betweenness.func = bBR[[1]], bBR[[2]])
+
+otu.info.selected.posi.g1BR <- otu.info.selected.posi.g1BR[order(otu.info.selected.posi.g1BR$betweenness.func, decreasing = T), ]
+
+
+otu.info.selected.posi.g1BR
+```
+this table describe the "functional network coreness", because it explicitly rewards taxa that connect functionally relevant parts of the network, even if they do not themselves possess the annotated functions.
+
+
+export table
+```{r}
+write.table(otu.info.selected.posi.g1BR, file="CoreMicroResult.txt", row.names=F, quote=F, sep="\t")
+
+```
+
+#### VISUALIZATION
+
+```{r}
+
+# Prepare node sizes
+sizeBR <- unlist(bBR[[1]])
+
+sizeBR[sizeBR < 0] <- 0
+
+summary(sizeBR)
+
+# Create module colors
+color.order <- c(
+"#E44619",  # orange-red
+"#F4CA20",  # yellow
+"#597C3A",  # green
+"#9D7665"   # brown
+)
+
+vcolBR <- color.order[memb.g1BR]
+
+#calculate node coordinates
+set.seed(123)
+
+am.coordBR <- layout_with_fr(g1BR)
+
+# add labels
+BR.labels <- BR.otu.info.selected.g1$Genus_filled
+names(BR.labels) <- BR.otu.info.selected.g1$ASV
+
+V(g1BR)$label <- BR.labels[V(g1BR)$name]
+
+# Plot the network
+
+plot(
+  g1BR,
+  layout = am.coordBR,
+  vertex.size = 5 * ((0.1 + sizeBR)^0.4),
+  vertex.color = vcolBR,
+ vertex.label = V(g1BR)$label,
+ vertex.label.color = "black",
+ vertex.label.cex = 0.8,
+ vertex.label.dist = 2,
+ vertex.label.degree = runif(vcount(g1BR), 0, 8*pi),
+  edge.color = "grey70",
+  main = "Burned Soil Functional Core Network"
+)
+
+#plot(
+#  g1BR,
+#  layout = am.coordBR,
+#  vertex.size = 5 * ((0.1 + sizeBR)^0.4),
+#  vertex.label = NA,
+#  vertex.color = vcolBR,
+#  edge.color = "grey70",
+#  main = "Burned Soil Functional Core Network"
+#)
+
+
+legend(
+  "right",
+  legend = paste("Module", 1:max(memb.g1BR)),
+  fill = color.order[1:max(memb.g1BR)],
+  bty = "n"
+)
+
+
+
+```
+
+### UNBURNED
+#### Data preparation
+##### METADATA
+
+```{r}
+# Tax_id
+META_UN <- as.data.frame(tax_table(ps_unburned))
+
+# Save ASV names as a column
+META_UN <- rownames_to_column(META_UN, var = "ASV")
+head(META_UN)
+
+#jOIN with FunCat
+
+META_UN<- META_UN %>%
+  left_join(FunCat, by = "Genus_filled")
+head(META_UN)
+
+#join with differential abundance 
+# Rename LTC to match Genus_filled
+#aldex_CORE <- aldex_CORE %>%
+#  rename(Genus_filled = LTC)
+
+# Left join: keep all rows from META_br
+#META_br <- META_br %>%
+#  left_join(aldex_CORE, by = "Genus_filled")
+
+#fill NA values
+META_UN[, 9:14][is.na(META_UN[, 9:14])] <- 0
+
+head(META_UN)
+
+```
+
+##### network data
+
+```{r}
+# Create a vector with the name of the high prevalence data:
+seq_vectorUN <- unique(META_UN$ASV)
+
+# find intersection between seq_vector and matrix names
+seq_keepUN <- intersect(seq_vectorUN, rownames(Un_net))
+
+length(seq_keepUN)
+
+# Filter network
+mat_UN <- Un_net[seq_keepUN, seq_keepUN]
+
+
+head(mat_UN)
+
+```
+#### Setting parameters
+
+```{r}
+
+n.core.candidates <- 5
+n.functions <- 6
+start.phenotype <- 15
+n.phenotype <- 2
+alpha <- c(1, 1, 1, 1, 1, 1) # functional desirability
+beta <- c(2, 2, 2, 2, 3, 2) # functional redundancy parameter
+color.order <- c("red", "dodgerblue3", "forestgreen", "purple", "yellow", "orange", "cyan", "chocolate4", "antiquewhite", "lightpink")
+
+
+```
+
+adjust metadata to network dimentions and set the name of the df
+```{r}
+
+# filter
+otu.info_UN <- META_UN[META_UN$ASV %in% rownames(mat_UN), ]
+
+#reorder
+otu.info_UN <- otu.info_UN[match(rownames(mat_UN), otu.info_UN$ASV), ]
+
+#PRESERVE SEQ NAMES
+UN.otu.info.selected <- c()
+for (i in 1:ncol(mat_UN)){
+  UN.otu.info.selected <- rbind(UN.otu.info.selected, subset(otu.info_UN, otu.info_UN[,1]==colnames(mat_UN)[i]))
+}
+
+head(otu.info_UN)
+
+```
+
+#### Analysis
+##### create Igraph object
+
+```{r}
+
+UN.ig.mb.positive <- graph_from_adjacency_matrix(
+  mat_UN,
+  mode = "undirected",
+  diag = FALSE
+)
+
+gUN <- UN.ig.mb.positive
+vUN <- components(gUN)
+vUN$csize
+
+```
+get the largest connected graph
+```{r}
+UN.larg.comp <- which.max(vUN$csize)
+
+g1UN <- induced_subgraph(graph = gUN, vids = which(vUN$membership == UN.larg.comp))
+
+g1UN
+
+
+```
+
+Sinchronize with metadata
+
+```{r}
+#Sinchronize metadata
+UN.otu.info.selected.g1 <- UN.otu.info.selected[which(vUN$membership == UN.larg.comp),]
+
+memb.g1UN <- community.imp(g1UN)
+memb.info.g1UN <- cbind(UN.otu.info.selected.g1, memb.g1UN)
+
+memb.info.g1UN
+
+```
+
+#### FUNCTIONAL CORENESS ANALYSIS
+
+Select fucntional columns
+```{r}
+#Select functional columns
+fUN <- UN.otu.info.selected.g1[, c(
+  "AmNit",
+  "Nit",
+  "Amn",
+  "PhoC",
+  "dPAHs",
+  "AmnPho"
+)]
+fUN
+```
+
+The original Toju script expect binary traits. It is necesary to convert functional scores to binary
+```{r}
+
+fUN <- ifelse(fUN > 0, 1, 0)
+
+fUN <- as.matrix(fUN)
+
+fUN
+```
+Set gamma and delta
+```{r}
+# set gamma and delta
+bUN <- func.btw.final(
+  g1UN,
+  fUN,
+  alpha,
+  beta,
+  gamma = 1,
+  delta = 0
+)
+
+bUN
+```
+write table with results
+```{r}
+otu.info.selected.posi.g1UN <- transform(UN.otu.info.selected.g1, module = memb.g1UN, betweenness.func = bUN[[1]], bUN[[2]])
+
+otu.info.selected.posi.g1UN <- otu.info.selected.posi.g1UN[order(otu.info.selected.posi.g1UN$betweenness.func, decreasing = T), ]
+
+
+otu.info.selected.posi.g1UN
+```
+this table describe the "functional network coreness", because it explicitly rewards taxa that connect functionally relevant parts of the network, even if they do not themselves possess the annotated functions.
+
+
+export table
+```{r}
+write.table(otu.info.selected.posi.g1UN, file="CoreMicroResultUnb.txt", row.names=F, quote=F, sep="\t")
+
+```
+
+#### VISUALIZATION
+
+```{r}
+
+# Prepare node sizes
+sizeUN <- unlist(bUN[[1]])
+
+sizeUN[sizeUN < 0] <- 0
+
+summary(sizeUN)
+
+# Create module colors
+color.order <- c(
+"#E44619",  # orange-red
+"#F4CA20",  # yellow
+"#597C3A",  # green
+"#9D7665"   # brown
+)
+
+vcolUN <- color.order[memb.g1UN]
+
+#calculate node coordinates
+set.seed(123)
+
+am.coordUN <- layout_with_fr(g1UN)
+
+# add labels
+UN.labels <- UN.otu.info.selected.g1$ASV
+names(UN.labels) <- UN.otu.info.selected.g1$ASV
+
+V(g1UN)$label <- UN.labels[V(g1UN)$name]
+
+# Plot the network
+
+plot(
+  g1UN,
+  layout = am.coordUN,
+  vertex.size = 5 * ((0.1 + sizeUN)^0.2),
+  vertex.color = vcolUN,
+ vertex.label = V(g1UN)$label,
+ vertex.label.color = "black",
+ vertex.label.cex = 0.8,
+ vertex.label.dist = 2,
+ vertex.label.degree = runif(vcount(g1UN), 0, 8*pi),
+  edge.color = "grey70",
+  main = "Burned Soil Functional Core Network"
+)
+
+plot(
+  g1UN,
+  layout = am.coordUN,
+  vertex.size = 5 * ((0.1 + sizeUN)^0.2),
+  vertex.label = NA,
+  vertex.color = vcolUN,
+  edge.color = "grey70",
+  main = "Unburned Soil Functional Core Network"
+)
+
+
+legend(
+  "right",
+  legend = paste("Module", 1:max(memb.g1UN)),
+  fill = color.order[1:max(memb.g1UN)],
+  bty = "n"
+)
+
+
+
+```
+
+

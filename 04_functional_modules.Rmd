@@ -1,0 +1,834 @@
+---
+title: "Bacterial module prediction per Functional Category"
+author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+# Overview
+
+This workflow identifies microbial taxa associated with
+predicted functional categories using mEQO.
+
+Functional modules are reconstructed by identifying
+combinations of taxa that maximize prediction of
+functional category abundance across samples.
+
+Outputs from this workflow reproduce Figure 7 and
+Supplementary Table 4 of the manuscript.
+
+# Manuscript Mapping
+
+Results
+
+key contributors via optimiization
+
+Outputs
+
+- Figure 7
+- Supplementary Table 4
+
+# Objectives
+
+1. Identify taxa associated with each functional category.
+
+2. Reconstruct functional modules using mEQO.
+
+3. Evaluate taxon contributions to nutrient-cycling
+   and PAH-degradation functions.
+
+4. Export module membership tables for downstream
+   core microbiome analyses.
+   
+# Input Files
+
+| File | Description |
+|----------|----------|
+| ModulePredictionData.csv | Taxon-function abundance matrix generated in Script 02 |
+| FunCat.csv | Functional category abundance table |
+| taxNoSingle.csv | Curated taxonomic abundance matrix |
+| sample_metadata.csv | Sample metadata |
+   
+
+
+### Packages
+```{r}
+library(tidyverse)
+library(ggpubr)
+library(dplyr)
+library(mEQO)
+library(visNetwork)
+library(ggplot2)
+
+```
+
+### Import data
+Master table with all the data for each sequence contributing to the target EC abundance 
+```{r}
+MasterTable <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/FunCat_modules/ModulePredictionData.csv", check.names = FALSE, header = TRUE, stringsAsFactors = FALSE)
+head(MasterTable)
+
+```
+Functional Category abundance per sample
+```{r}
+FunCat <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/FunCat_modules/FunCat.csv", check.names = FALSE)
+head(FunCat)
+
+#change columns and rows
+
+FunCat <- FunCat %>%
+  pivot_longer(
+    cols = -FunCat,                 # todas las columnas excepto FunCat
+    names_to = "SAMPLE_ID",         # nombres de columnas = SAMPLE_ID
+    values_to = "sum_ECxsample"     # valores = abundancias
+  ) %>%
+  pivot_wider(
+    names_from = FunCat,            # columnas = categorías funcionales
+    values_from = sum_ECxsample,    # valores = abundancias
+    values_fill = 0                 # rellena con 0 si no hay datos
+  )
+
+head(FunCat)
+
+```
+
+Sequence abundance per sample
+```{r}
+
+ASV_noSingle <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/FunCat_modules/taxNoSingle.csv", check.names = FALSE, header = TRUE)
+ASV_noSingle
+
+```
+
+Metadata
+
+```{r}
+#METADATA 
+
+metadata <- read.csv("C:/Users/selri/Documents/DOCTORADO/networks/sample_metadata.csv")
+metadata <- metadata %>%
+  select(SAMPLE_ID, SITE, CONDITION)
+  
+head(metadata)
+
+```
+
+
+
+# PANEL A
+Functional Category abundances per sample
+the data for this panel is the total abundance of each functional category by sample. It is necesary to conver to to long format and join Functional category abundance with metadata.
+```{r}
+FunCat_meta <- FunCat %>%
+  left_join(metadata, by = "SAMPLE_ID")
+
+# pivot longer
+FunCat_meta <- FunCat_meta %>%
+  pivot_longer(
+    cols = c(Ammonification, Ammonification_nitrification,
+             Ammonification_PhosphateChange, Nitrification,
+             PhosphateChange, degradationOfPAHs),
+    names_to = "Function",
+    values_to = "Value"
+  )
+
+#re-order Condition factor
+FunCat_meta <- FunCat_meta %>%
+  mutate(
+    CONDITION = factor(CONDITION, levels = c("BURNED", "UNBURNED")),
+    SAMPLE_ID = factor(
+      SAMPLE_ID,
+      levels = FunCat_meta %>%
+        arrange(CONDITION, SAMPLE_ID) %>%
+        pull(SAMPLE_ID) %>%
+        unique()   # <- evita duplicados
+    )
+  )
+
+head(FunCat_meta)
+
+```
+
+### Visualization
+```{r}
+# Colours by condition
+condition_colors <- c(
+  "BURNED"   = "#A32129",
+  "UNBURNED" = "#597C3A"
+)
+
+# graph
+
+ggplot(FunCat_meta, aes(x = SAMPLE_ID, y = Value, fill = CONDITION)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  facet_wrap(~ Function, scales = "free_y") +
+  scale_fill_manual(values = condition_colors) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1)) +
+  labs(x = "Sample", y = "Abundance", fill = "Condition",
+       title = "Functional Categories by Sample and Condition")
+
+```
+### save it
+```{r}
+ggsave(
+  "FunCatxSamp.png",   # output file name
+  plot = last_plot(),          # or your ggplot object
+  bg = "transparent",          # removes background
+  width = 8, height = 6, dpi = 300
+)
+
+```
+
+
+### Plot with Wilcoxon rank-sum test 
+--> robust and widely accepted, small sample sizes, skewed microbiome data.
+
+```{r}
+ggplot(FunCat_meta, aes(x = CONDITION, y = Value, fill = CONDITION)) +
+  geom_boxplot(width = 0.6, alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 3, alpha = 0.9) +
+  facet_wrap(~ Function, scales = "free_y") +
+  scale_fill_manual(values = condition_colors) +
+  stat_compare_means(
+    method = "wilcox.test",
+    label = "p.format"
+  ) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "Functional Category Abundance by Condition",
+    x = "Condition",
+    y = "Functional Category Abundance"
+  ) +
+  theme(
+    legend.position = "none"
+  )
+
+```
+save it
+```{r}
+ggsave(
+  "FunCatxSampWilco.png",   # output file name
+  plot = last_plot(),          # or your ggplot object
+  bg = "transparent",          # removes background
+  width = 8, height = 6, dpi = 300
+)
+
+```
+
+### Functional proportions by Sample
+```{r}
+#assign colors to each category
+function_colors <- c(
+  "Ammonification"                 = "#A32129",  # red
+  "Ammonification_nitrification"   = "#E44619",  # orange-red
+  "Ammonification_PhosphateChange" = "#F4A01A",  # orange
+  "Nitrification"                  = "#F4CA20",  # yellow
+  "PhosphateChange"                = "#597C3A",  # green
+  "degradationOfPAHs"              = "#9D7665"   # brown
+)
+
+
+#normalize data
+FunCat_meta <- FunCat_meta %>%
+  group_by(SAMPLE_ID) %>%
+  mutate(RelativeValue = Value / sum(Value, na.rm = TRUE)) %>%
+  ungroup()
+
+#plot
+ggplot(FunCat_meta, 
+       aes(x = SAMPLE_ID, y = RelativeValue, fill = Function)) +
+  geom_col(width = 0.8) +
+  facet_wrap(~CONDITION, scales = "free_x") +
+  scale_fill_manual(values = function_colors) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "Samples contribution to functional category",
+    x = "Sample",
+    y = "Relative Contribution"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(face = "bold")
+  )
+
+```
+save it
+```{r}
+ggsave(
+  "FunCatInsamp.png",   # output file name
+  plot = last_plot(),          # or your ggplot object
+  bg = "transparent",          # removes background
+  width = 10, height = 8, dpi = 300
+)
+
+```
+
+
+# PANEL B
+### mEQO analysis of the Functional Category modules
+#### data preparation
+
+PREDICTORS
+We choose to collapse the ASV abundance by the last taxonomy category to reduce the number of "species" in the analysis.
+```{r}
+
+Predictors <- ASV_noSingle %>%
+  pivot_longer( # Pasar de formato ancho (muestras como columnas) a largo
+    cols = matches("Site"),       # todas las columnas de abundancia por muestra
+    names_to = "SAMPLE_ID",
+    values_to = "Abundance"
+  ) %>%
+  # Agrupar por muestra y género
+  group_by(SAMPLE_ID, Genus_filled) %>%
+  summarise(sum_Abun = sum(Abundance), .groups = "drop") %>%
+  # Volver a formato ancho: filas = SAMPLE_ID, columnas = Genus_filled
+  pivot_wider(
+    names_from = Genus_filled,
+    values_from = sum_Abun,
+    values_fill = 0
+  )
+
+head(Predictors)
+
+```
+
+RESPONSE VARIABLES
+Join the response variable (Functional Categories) abundance to the Predictors data frame
+
+```{r}
+modelFunCat <- Predictors %>%
+  left_join(FunCat, by = "SAMPLE_ID")
+
+head(modelFunCat)
+
+```
+
+mEQO typically expects:
+
+predictors → matrix/dataframe
+response → numeric vector
+
+mEQO works better under 100 species for the predictors table, so we decided to split the analysis by condition and sites.
+we added the metadata to the modelFunCat table
+```{r}
+
+modelFunCat <- modelFunCat %>%
+  left_join(metadata, by = "SAMPLE_ID")
+head(modelFunCat)
+
+```
+
+
+#### Set variables and predictors
+```{r}
+
+#Predictors (remove response VARIABLE)
+X <- modelFunCat %>%
+  select(-Ammonification, -Ammonification_nitrification,
+         -Ammonification_PhosphateChange, -Nitrification,
+         -PhosphateChange, -degradationOfPAHs)
+
+
+# Identificar columnas con suma > 0 (excepto SAMPLE_ID y CONDITION)
+colsno0 <- X %>%
+  select(-SAMPLE_ID, -CONDITION, -SITE) %>%
+  summarise(across(everything(), sum)) %>%
+  select(where(~ . > 0)) %>%
+  names()
+
+# Crear nuevo dataframe solo con columnas útiles
+X <- X %>%
+  select(all_of(colsno0))
+
+#Remove 0 variance taxa
+var_taxa <- apply(X, 2, var) # calculate variance per column/taxa
+X <- X[, var_taxa > quantile(var_taxa, 0.25)] #stablish the Q1 value and filtrate all the taxa below that value
+
+
+
+X <- as.matrix(X)
+
+
+```
+
+```{r}
+
+#Response
+
+Amn <- modelFunCat$Ammonification
+
+AmNit <- modelFunCat$Ammonification_nitrification
+
+AmnPhoC <- modelFunCat$Ammonification_PhosphateChange
+
+Nit <- modelFunCat$Nitrification
+
+PhoC <- modelFunCat$PhosphateChange
+
+dPAHs <- modelFunCat$degradationOfPAHs
+
+
+
+
+
+```
+
+
+### mEQO Analysis with exmination of strongly connected nodes
+
+resume analysis:
+```{r}
+#models
+
+canAmn<-CAN("ga_c",X,Amn,maxIter=100,tm=5)  
+
+canAmNit<-CAN("ga_c",X,AmNit,maxIter=100,tm=5)
+
+canAmnPhoC<-CAN("ga_c",X,AmnPhoC,maxIter=100,tm=5) #unable to finish analysis
+
+canNit<-CAN("ga_c",X,Nit,maxIter=100,tm=5)
+
+canPhoC<-CAN("ga_c",X,PhoC,maxIter=100,tm=5)
+
+candPAHs<-CAN("ga_c",X,dPAHs,maxIter=100,tm=5)
+
+```
+
+
+
+## PANEL C: graphs
+### Ammonification (Amn)
+
+```{r}
+
+Amnnodes<-canAmn$nodes
+Amnnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC",  # soft sand
+  "#6F1D1B",  # deep burgundy (different from bright reds/browns)
+  "#1E3D59"   # navy blue (darker and more saturated than muted blue/teal)
+)
+Amnnodes$color.border <- "black"
+
+Amnedges<-canAmn$edges
+Amnedges$color<-"#99C4C8"
+
+Amn_fig <- visNetwork(Amnnodes, Amnedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 150,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+
+Amn_fig
+
+```
+
+
+### Ammonification_nitrification (AmNit) 
+```{r}
+
+AmNitnodes<-canAmNit$nodes
+AmNitnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC",  # soft sand
+  "#6F1D1B",  # deep burgundy (different from bright reds/browns)
+  "#1E3D59"   # navy blue (darker and more saturated than muted blue/teal)
+)
+AmNitnodes$color.border <- "black"
+
+AmNitedges<-canAmNit$edges
+AmNitedges$color<-"#99C4C8"
+
+AmNit_fig <- visNetwork(AmNitnodes, AmNitedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 180,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+AmNit_fig
+
+```
+
+### Ammonification_PhosphateChange (AmnPhoC)
+```{r}
+
+AmnPhoCnodes<-canAmnPhoC$nodes
+AmnPhoCnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC",  # soft sand
+  "#6F1D1B",  # deep burgundy (different from bright reds/browns)
+  "#1E3D59"   # navy blue (darker and more saturated than muted blue/teal)
+)
+AmnPhoCnodes$color.border <- "black"
+
+AmnPhoCedges<-canAmnPhoC$edges
+AmnPhoCedges$color<-"#99C4C8"
+
+
+AmnPhoC_fig <- visNetwork(AmnPhoCnodes, AmnPhoCedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 180,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+
+AmnPhoC_fig
+
+```
+
+### Nitrification (Nit)
+```{r}
+
+Nitnodes<-canNit$nodes
+Nitnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC"   # soft sand
+)
+Nitnodes$color.border <- "black"
+
+Nitedges<-canNit$edges
+Nitedges$color<-"#99C4C8"
+
+
+Nit_fig <- visNetwork(Nitnodes, Nitedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 180,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+
+Nit_fig
+
+```
+
+### PhosphateChange (PhoC)
+```{r}
+
+PhoCnodes<-canPhoC$nodes
+PhoCnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC",  # soft sand
+  "#6F1D1B",  # deep burgundy (different from bright reds/browns)
+  "#1E3D59"   # navy blue (darker and more saturated than muted blue/teal)
+)
+PhoCnodes$color.border <- "black"
+
+PhoCedges<-canPhoC$edges
+PhoCedges$color<-"#99C4C8"
+
+
+PhoC_fig <- visNetwork(PhoCnodes, PhoCedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 180,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+
+PhoC_fig
+
+
+```
+
+### degradationOfPAHs (dPAHs)
+```{r}
+
+dPAHsnodes<-candPAHs$nodes
+dPAHsnodes$color.background= c(
+  "#A32129",  # red
+  "#E44619",  # orange-red
+  "#F4A01A",  # orange
+  "#F4CA20",  # yellow
+  "#597C3A",  # green
+  "#9D7665",  # brown
+  "#261414",  # dark brown
+  "#4C6A92",  # muted blue
+  "#7C9A92",  # teal
+  "#C9B8A6",  # beige
+  "#D9D9D9",  # neutral gray
+  "#CF0A0A",
+  "#F8C965",
+  "#125D98",
+  "#928B8B",
+  "#C65D7B",
+  "#4E944F",
+  "#5EA3A6",
+  "#6A4C93",  # muted purple 
+  "#3B8EA5",  # dusty cyan 
+  "#EAD2AC"   # soft sand
+)
+dPAHsnodes$color.border <- "black"
+
+dPAHsedges<-candPAHs$edges
+dPAHsedges$color<-"#99C4C8"
+
+
+dPAHs_fig <- visNetwork(dPAHsnodes, dPAHsedges) %>%
+  visNodes(
+    font = list(
+      size = 32,
+      face = "Arial"
+    )
+  ) %>%
+  visPhysics(
+    enabled = TRUE,
+    solver = "forceAtlas2Based",
+    forceAtlas2Based = list(
+      gravitationalConstant = -50,
+      centralGravity = 0.01,
+      springLength = 180,
+      springConstant = 0.08,
+      avoidOverlap = 1
+    ),
+    stabilization = list(
+      enabled = TRUE,
+      iterations = 1000
+    )
+  ) %>%
+  visLayout(randomSeed = 123)
+
+dPAHs_fig
+
+```
+
+
+# Extract all nodes for downstream analysis
+
+1) Add a column with the functional category
+```{r}
+
+Amnnodes <- Amnnodes %>%
+  mutate(FunCat = substr(deparse(substitute(Amnnodes)), 1, 3))
+
+AmNitnodes <- AmNitnodes %>%
+  mutate(FunCat = substr(deparse(substitute(AmNitnodes)), 1, 5))
+
+AmnPhoCnodes <- AmnPhoCnodes %>%
+  mutate(FunCat = substr(deparse(substitute(AmnPhoCnodes)), 1, 6))
+
+Nitnodes <- Nitnodes %>%
+  mutate(FunCat = substr(deparse(substitute(Nitnodes)), 1, 3))
+
+PhoCnodes <- PhoCnodes %>%
+  mutate(FunCat = substr(deparse(substitute(PhoCnodes)), 1, 4))
+
+dPAHsnodes <- dPAHsnodes %>%
+  mutate(FunCat = substr(deparse(substitute(dPAHsnodes)), 1, 5))
+
+#join all dataframes:
+FunctionalModulesFinal <- bind_rows(Amnnodes, AmNitnodes, AmnPhoCnodes, Nitnodes, PhoCnodes, dPAHsnodes)
+
+head(FunctionalModulesFinal)
+
+```
+
+transform to wide format with the LTC as rows and the Functional Category as columns, with the value (CAM result) as values of the cells.
+```{r}
+
+FunctionalModulesFinal <-  FunctionalModulesFinal %>% 
+   # Group by taxa and FunCat
+  group_by(taxa, FunCat) %>%
+  summarise(CamRes = sum(value), .groups = "drop") %>%
+  # Volver a formato ancho: filas = taxa, columnas = FunCat
+  pivot_wider(
+    names_from = FunCat,
+    values_from = CamRes,
+    values_fill = 0
+  )
+
+head(FunctionalModulesFinal)
+
+```
+
+Extract table
+```{r}
+
+write.csv(FunctionalModulesFinal, "mEQO_result.csv")
+
+
+```
+

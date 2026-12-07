@@ -1,0 +1,889 @@
+---
+title: "01. Taxonomic composition and Community Structure"
+Author: "Sandra Elena Rivas-Morales"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+# Overview
+
+This document reproduces all taxonomic analyses reported in the manuscript:
+
+Integrating Predicted Functional Contributions with Microbial Network Topology Reveals Ecological Reorganization of Post-Fire Soil Microbiomes.
+
+The objective is to evaluate whether wildfire history influences bacterial community composition in pine-oak forest soils.
+
+Analyses include:
+
+- ASV abundance cleaning and preprocessing
+- Taxonomic assignment refinement
+- Relative abundance profiles
+- Community composition analyses
+- Differential abundance analyses
+
+Outputs generated in this document are subsequently used by downstream scripts for network inference, functional module prediction, and core microbiome reconstruction.
+
+
+# Manuscript Mapping
+
+This script reproduces the analyses associated with:
+
+Results
+    2.1 Taxonomy diversity
+
+Main Figures
+    Figure 1
+    Relative abundance composition by phylum
+
+    Figure 2
+    Principal Coordinate Analysis (PCoA)
+
+Supplementary Figures
+    Supplementary Figure 1
+    Differential abundance analysis
+
+# Objective:
+Evaluate changes in bacterial taxonomic composition among burned and unburned soils.
+
+The specific objectives of this workflow are:
+
+1. Correct ASV abundances using predicted 16S rRNA gene copy numbers.
+
+2. Remove singletons and low-prevalence ASVs.
+
+3. Generate a curated ASV abundance dataset for downstream analyses.
+
+4. Compare taxonomic composition between burned and unburned soils.
+
+5. Evaluate differences in community composition among post-fire categories.
+
+6. Identify taxa associated with each environmental condition through differential abundance analysis.
+
+# Input Files
+
+The following files are required:
+
+| File | Description |
+|--------|--------|
+| sample_metadata.csv | Sample metadata and environmental information |
+| tax_ID.tsv | Taxonomic classification of ASVs |
+| ASV_tableDADA.csv | ASV abundance table generated from DADA2 |
+| 16Scopy.csv | Predicted 16S rRNA copy number per ASV |
+
+# Output Files
+
+This workflow generates the following files:
+
+| File | Description |
+|--------|--------|
+| taxSingle.csv | ASVs removed as singletons or extremely rare taxa |
+| taxNoSingle.csv | Filtered ASV table used in subsequent analyses |
+| taxDifAna.csv | Taxonomic abundance matrix used for ALDEx2 analyses |
+| TAX_abun_BURNED.png | Relative abundance by phylum (burned soils) |
+| TAX_abun_UNBUR.png | Relative abundance by phylum (unburned soils) |
+
+#######################################################
+# LOAD PACKAGES
+#######################################################
+
+library(tidyverse)
+library(dplyr)
+library(tidyr)
+library(stringr)
+
+# Community ecology
+library(vegan)
+
+# Visualization
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+# Differential abundance
+library(ALDEx2)
+
+
+
+#######################################################
+# LOAD INPUT DATA
+#######################################################
+### METADATA
+```{r}
+
+#import metadata
+metadata <- read.csv(
+  "data/metadata/sample_metadata.csv"
+)
+
+```
+
+
+### Taxonomic identification (Tax_ID)
+```{r}
+taxID.SOIL <- read.delim(
+  "data/processed/tax_ID.tsv"
+)
+
+head(taxID.SOIL)
+
+```
+
+### ASV abundance
+```{r}
+ASV.soil <- read.csv(
+  "data/processed/ASV_tableDADA.csv",
+  check.names = FALSE
+)
+head(ASV.soil)
+
+```
+
+#### Predicted # of copies of 16S gene
+```{r}
+copy16s <- read.csv(
+  "data/processed/16Scopy.csv",
+  check.names = FALSE
+)
+head(copy16s)
+
+```
+
+# DATA PREPROCESSING
+
+#######################################################
+# LAST TAXONOMIC CATEGORY (LTC)
+#######################################################
+```{r}
+taxID.SOIL <- taxID.SOIL %>%
+  mutate(
+    Genus_filled = coalesce(Genus, Family, Order, Class, Phylum, Kingdom)
+  )
+head(taxID.SOIL)
+
+taxID.SOIL <- taxID.SOIL %>%
+  mutate(
+    Genus_filled = case_when(
+      !is.na(Genus)  ~ paste0("g_", Genus),
+      !is.na(Family) ~ paste0("f_", Family),
+      !is.na(Order)  ~ paste0("o_", Order),
+      !is.na(Class)  ~ paste0("c_", Class),
+      !is.na(Phylum) ~ paste0("p_", Phylum),
+      !is.na(Kingdom)~ paste0("k_", Kingdom),
+      TRUE ~ NA_character_
+    )
+  )
+head(taxID.SOIL)
+
+```
+
+#######################################################
+# REMOVE UNCLASSIFIED TAXA
+#######################################################
+```{r}
+taxID.SOIL %>%
+     summarise(unknown = sum(grepl("k_", Genus_filled)))
+
+taxID.SOIL <- taxID.SOIL %>%
+  filter(!grepl("^k_", Genus_filled))
+head(taxID.SOIL)
+
+```
+
+### EXPORT for downstream analysis
+```{r}
+write.csv(taxID.SOIL, "taxID.SOIL.csv")
+```
+
+
+
+#######################################################
+# COPY NUMBER CORRECTION
+#######################################################
+
+```{r}
+
+ASV_long <- ASV.soil %>%
+  pivot_longer(
+    cols = -ASV,
+    names_to = "SAMPLE_ID",
+    values_to = "ASV_abundance"
+  )
+
+ASV_long <- ASV_long %>%
+  left_join(copy16s, by = "ASV")
+
+
+ASV_long <- ASV_long %>%
+  mutate(AdjAbun = ASV_abundance / `16S_rRNA_Count`)
+
+head(ASV_long)
+
+```
+
+#######################################################
+# SINGLETON IDENTIFICATION
+#######################################################
+
+```{r}
+
+ASV_single <- ASV_long %>%
+  group_by(ASV) %>%
+  filter(
+    sum(AdjAbun > 0, na.rm = TRUE) <= 1,  # singletons
+    sum(AdjAbun > 0, na.rm = TRUE) < 2  # low-prevalence
+  ) %>%
+  ungroup()
+
+ASV_single <- ASV_single %>%
+  dplyr::select(ASV, SAMPLE_ID, AdjAbun) %>%
+  tidyr::pivot_wider(
+    names_from = SAMPLE_ID,
+    values_from = AdjAbun,
+    values_fill = 0
+  )
+head(ASV_single)
+
+```
+
+#######################################################
+# EXPORT RARE TAXA
+#######################################################
+
+```{r}
+
+#OBTAIN FILE
+write.csv(
+  ASV_single,
+  "results/tables/taxSingle.csv"
+)
+
+```
+
+
+#######################################################
+# PREVALENCE FILTERING
+#######################################################
+```{r}
+#remove singletons
+ASV_long <- ASV_long %>%
+  group_by(ASV) %>%
+  mutate(total_abundance = sum(AdjAbun, na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(total_abundance > 1)
+
+ASV_long <- ASV_long %>%
+  group_by(ASV) %>%
+  mutate(prevalence = sum(AdjAbun > 0) / n_distinct(SAMPLE_ID)) %>%
+  ungroup() %>%
+  filter(prevalence >= 0.10)
+
+head(ASV_long)
+
+
+```
+
+#######################################################
+# EXPORT LONG FORMAT DATASET
+#######################################################
+
+```{r}
+
+#OBTAIN FILE
+write.csv(ASV_long, "ASV_long.csv")
+
+```
+
+
+
+#######################################################
+# GENERATE CURATED ASV TABLE
+#######################################################
+```{r}
+
+ASV_nosingle <- ASV_long %>%
+  pivot_wider(
+    id_cols = ASV,                
+    names_from = SAMPLE_ID,        
+    values_from = AdjAbun,         
+    values_fill = list(AdjAbun = 0)) 
+
+ASV_nosingle <- ASV_nosingle %>%
+  left_join(taxID.SOIL, by = "ASV")
+
+head(ASV_nosingle)
+
+
+```
+
+
+#######################################################
+# EXPORT FILTERED TAXONOMIC DATASET
+#######################################################
+
+```{r}
+
+write.csv(
+  ASV_nosingle,
+  "results/tables/taxNoSingle.csv"
+)
+
+```
+
+
+
+# Taxonomic Composition
+
+This section evaluates changes in bacterial community composition associated with wildfire and time-since-fire categories.
+
+Analyses included:
+
+- Taxonomic representation
+- Relative abundance profiles
+- Community structure
+- Differential abundance
+
+### Taxonomic representation 
+After singleton removal and prevalence filtering,
+taxonomic coverage was evaluated across all taxonomic
+ranks.
+
+The phylum level was selected for community
+representation because it preserves biological
+interpretability while reducing dimensionality.
+
+```{r}
+ASV_nosingle %>%
+  summarise(across(Kingdom:Genus_filled, ~n_distinct(.)))
+
+```
+
+## Relative Abundance by Phylum
+
+Relative abundance profiles were calculated separately for burned and unburned soils.
+
+Taxa abundances were collapsed at the phylum rank and transformed to relative abundances.
+
+
+```{r}
+#print phylum names list and set a representative color:
+unique(ASV_nosingle$Phylum)
+
+
+# Set color pallete
+ phylum_colors <- c(
+  "Pseudomonadota"          = "#A32129",
+  "Acidobacteriota"         = "#E44619",
+  "Actinomycetota"          = "#F4A01A",
+  "RCP2-54"                 = "#F4CA20",
+  "Chloroflexota"           = "#597C3A",
+  "Myxococcota"             = "#9D7665",
+  "Methylomirabilota"       = "#261414",
+  "Planctomycetota"         = "#4C6A92",
+  "Gemmatimonadota"         = "#7C9A92",
+  "Bacillota"               = "#C9B8A6",
+  "Bacteroidota"            = "#125D98",
+  "Verrucomicrobiota"       = "#CF0A0A",
+  "Thermoproteota"          = "#F8C965",
+  "NA"                      = "#D9D9D9",   # handle NA explicitly
+  "Thermodesulfobacteriota" = "#928B8B",
+  "Nitrospirota"            = "#C65D7B",
+  "Thermoplasmatota"        = "#4E944F",
+  "Entotheonellaeota"       = "#5EA3A6",
+  "Latescibacterota"        = "#6A4C93",
+  "Patescibacteria"         = "#3B8EA5"
+)
+
+```
+
+
+#######################################################
+# SPLIT DATASET BY CONDITION
+#######################################################
+```{r}
+
+burned_samples <- metadata %>%
+  filter(CONDITION == "BURNED") %>%
+  pull(SAMPLE_ID)
+
+unburned_samples <- metadata %>%
+  filter(CONDITION == "UNBURNED") %>%
+  pull(SAMPLE_ID)
+
+# Keep only sample columns that actually exist in ASV_nosingle
+burned_samples <- intersect(burned_samples, colnames(ASV_nosingle))
+unburned_samples <- intersect(unburned_samples, colnames(ASV_nosingle))
+
+# Taxonomy columns
+tax_cols <- c("ASV", "Kingdom", "Phylum", "Class",
+              "Order", "Family", "Genus", "Genus_filled")
+
+# Split datasets
+ASV_burned <- ASV_nosingle %>%
+  select(all_of(c(tax_cols, burned_samples)))
+
+ASV_unburned <- ASV_nosingle %>%
+  select(all_of(c(tax_cols, unburned_samples)))
+
+head(ASV_burned)
+
+```
+
+#######################################################
+# PHYLUM-LEVEL AGGREGATION
+#######################################################
+Collapse each data set at phylum level and summarize abundances per sample.
+
+### BURNED
+```{r}
+
+burned_cols <- setdiff(
+  colnames(ASV_burned),
+  c("ASV", "Kingdom", "Phylum", "Class",
+    "Order", "Family", "Genus", "Genus_filled")
+)
+
+BphylxCON <- ASV_burned %>%
+  group_by(Phylum) %>%
+  summarise(total_abundance = sum(across(all_of(burned_cols)), na.rm = TRUE))
+
+head(BphylxCON)
+
+
+```
+
+### UNBURNED
+```{r}
+unburned_cols <- setdiff(
+  colnames(ASV_unburned),
+  c("ASV", "Kingdom", "Phylum", "Class",
+    "Order", "Family", "Genus", "Genus_filled")
+)
+
+UNphylxCON <- ASV_unburned %>%
+  group_by(Phylum) %>%
+  summarise(total_abundance = sum(across(all_of(unburned_cols)), na.rm = TRUE))
+
+head(UNphylxCON)
+
+```
+
+#######################################################
+# RELATIVE ABUNDANCE
+#######################################################
+
+### BURNED
+```{r}
+
+BphylxCON <- BphylxCON %>%
+  mutate(rel_ab = total_abundance / sum(total_abundance))
+
+#arrenge by abundance
+BphylxCON <- BphylxCON %>%
+  arrange(desc(rel_ab))   # largest phyla first
+
+
+BphylxCON 
+
+```
+
+### UNBURNED
+```{r}
+
+UNphylxCON <- UNphylxCON %>%
+  mutate(rel_ab = total_abundance / sum(total_abundance))
+
+#arrenge by abundance
+UNphylxCON <- UNphylxCON %>%
+  arrange(desc(rel_ab))   # largest phyla first
+
+UNphylxCON 
+
+
+
+```
+
+# Figure 1
+
+Relative abundance composition of bacterial phyla
+in burned and unburned soils.
+
+### BURNED
+```{r}
+# Compute the cumulative percentages (top of each rectangle)
+BphylxCON$ymax = cumsum(BphylxCON$rel_ab)
+
+# Compute the bottom of each rectangle
+BphylxCON$ymin = c(0, head(BphylxCON$ymax, n=-1))
+
+# Compute label position
+BphylxCON$labelPosition <- (BphylxCON$ymax + BphylxCON$ymin) / 2
+
+# Compute a good label
+#BphylxCON$label <- paste0(BphylxCON$Phylum)
+#BphylxCON$label <- paste0(
+#  BphylxCON$Phylum,
+#  "\n",
+#  round(BphylxCON$rel_ab * 100, 1), "%"
+#)
+BphylxCON$label <- paste0(round(BphylxCON$rel_ab * 100, 1), "%")
+
+# Convert Phylum into an ordered factor
+BphylxCON$Phylum <- factor(
+  BphylxCON$Phylum,
+  levels = BphylxCON$Phylum   # preserves the order from arrange()
+)
+
+
+# Make the plot
+
+ggplot(BphylxCON, aes(ymax=ymax, ymin=ymin, xmax=4, xmin=3, fill=Phylum)) +
+  geom_rect() +
+  geom_text_repel(
+    aes(y = labelPosition, x = 4, label = label),
+    size = 4,
+    nudge_x = 1,          # pushes labels outward
+    segment.color = "grey50"
+  ) +
+  scale_fill_manual(values = phylum_colors) +
+  coord_polar(theta="y") +
+  xlim(c(2, 6)) +         # extend x-axis to give space
+  theme_void() +
+  theme(legend.position = "right") +  # legend shows phylum names + color squares 
+  guides(fill = guide_legend(ncol = 2), byrow = TRUE) + # split legend into 2 columns
+  labs(title = "Relative Abundance by Phylum (Burned Condition)")
+
+
+```
+
+### UNBURNED
+```{r}
+# Compute the cumulative percentages (top of each rectangle)
+UNphylxCON$ymax = cumsum(UNphylxCON$rel_ab)
+
+# Compute the bottom of each rectangle
+UNphylxCON$ymin = c(0, head(UNphylxCON$ymax, n=-1))
+
+# Compute label position
+UNphylxCON$labelPosition <- (UNphylxCON$ymax + UNphylxCON$ymin) / 2
+
+# Compute a good label
+#UNphylxCON$label <- paste0(UNphylxCON$Phylum)
+#UNphylxCON$label <- paste0(
+#  UNphylxCON$Phylum,
+#  "\n",
+#  round(UNphylxCON$rel_ab * 100, 1), "%"
+#)
+UNphylxCON$label <- paste0(round(UNphylxCON$rel_ab * 100, 1), "%")
+
+# Convert Phylum into an ordered factor
+UNphylxCON$Phylum <- factor(
+  UNphylxCON$Phylum,
+  levels = UNphylxCON$Phylum   # preserves the order from arrange()
+)
+
+
+# Make the plot
+
+ggplot(UNphylxCON, aes(ymax=ymax, ymin=ymin, xmax=4, xmin=3, fill=Phylum)) +
+  geom_rect() +
+  geom_text_repel(
+    aes(y = labelPosition, x = 4, label = label),
+    size = 4,
+    nudge_x = 1,          # pushes labels outward
+    segment.color = "grey50"
+  ) +
+  scale_fill_manual(values = phylum_colors) +
+  coord_polar(theta="y") +
+  xlim(c(2, 6)) +         # extend x-axis to give space
+  theme_void() +
+  theme(legend.position = "right") +  # legend shows phylum names + color squares 
+  guides(fill = guide_legend(ncol = 2), byrow = TRUE) + # split legend into 2 columns
+  labs(title = "Relative Abundance by Phylum (Unburned Condition)")
+
+
+```
+
+
+# Community Structure
+
+Community composition was assessed using
+Bray-Curtis dissimilarity and Principal Coordinates
+Analysis (PCoA).
+
+Differences among conditions and post-fire categories
+were evaluated through PERMANOVA.
+
+
+## Bray-Curtis Dissimilarity
+
+ASV abundances were normalized within samples and
+Bray-Curtis dissimilarity matrices were calculated.
+```{r}
+
+# normalize data
+ASV_norm <- ASV_long %>%
+  group_by(SAMPLE_ID) %>%
+  mutate(NormAbun = AdjAbun / sum(AdjAbun)) %>%
+  ungroup()
+
+# pivot to wide format (samples as columns, ASVs as rows)
+ASV_norm <- ASV_norm %>%
+  dplyr::select(ASV, SAMPLE_ID, NormAbun) %>%
+  tidyr::pivot_wider(
+    names_from = SAMPLE_ID,
+    values_from = NormAbun,
+    values_fill = 0
+  )
+
+# Drop ASV column and convert to matrix
+ASV_norm <- ASV_norm %>%
+  as.data.frame() %>%          # convert tibble → data.frame
+  column_to_rownames("ASV") %>% # set ASV as rownames
+  as.matrix()                   # ensure numeric matrix
+
+# traspose
+ASV_norm <- t(ASV_norm)
+
+#### Compute Bray-Curtis dissimilarity matrix ####
+asv_BCdiss <- vegdist(ASV_norm, method = "bray")
+
+
+#### VISUALIZACIÓN ####
+#Plot a heatmap of the Bray-Curtis dissimilarity matrix
+heatmap(as.matrix(asv_BCdiss), 
+        main = "ASV Bray-Curtis Dissimilarity Heatmap", 
+        col = colorRampPalette(c("white", "red"))(100), 
+        scale = "none")
+
+```
+
+
+## Principal Coordinates Analysis
+
+Ordination analysis was performed using classical
+multidimensional scaling from the Bray-Curtis
+distance matrix.
+
+```{r}
+ASVpcoa_result <- cmdscale(asv_BCdiss, k = 2, eig = TRUE)
+
+ASVpcoa_df <- as.data.frame(ASVpcoa_result$points)  
+
+ASVeig_values <- ASVpcoa_result$eig
+ASVpcoa_variance <- ASVeig_values / sum(ASVeig_values) * 100  
+
+
+ASVpc1_variance <- round(ASVpcoa_variance[1], 2)
+ASVpc2_variance <- round(ASVpcoa_variance[2], 2)
+
+
+colnames(ASVpcoa_df) <- c("PCoA1", "PCoA2")
+
+
+rownames(ASVpcoa_df) <- rownames(ASV_norm)
+
+ASVpcoa_df$SAMPLE_ID <- rownames(ASVpcoa_df)  
+ASVpcoa_df <- merge(ASVpcoa_df, metadata, by = "SAMPLE_ID")  
+
+colores <- c("BURNED" = "#A32129", "UNBURNED" = "#597C3A")
+
+
+formas <- c("EPF" = 16, "IPF" = 17, "LPF" = 18)  
+
+ggplot(ASVpcoa_df, aes(x = PCoA1, y = PCoA2, color = CONDITION, shape = as.factor(SITE))) +
+  geom_point(size = 4) +   
+  geom_text_repel(aes(label = SAMPLE_ID), size = 3, max.overlaps = Inf) +  
+  scale_color_manual(values = colores) +
+  scale_shape_manual(values = formas) +
+  labs(x = paste("PCoA1 (", ASVpc1_variance , "%)", sep = ""),
+       y = paste("PCoA2 (", ASVpc2_variance, "%)", sep = ""),
+       title = "ASV PCoA of Bray-Curtis Dissimilarity",
+       color = "Condition", shape = "Sites") +
+  theme_minimal()
+
+```
+
+## PERMANOVA
+
+Permutational multivariate analysis of variance
+was used to assess differences among:
+
+- fire condition
+- post-fire category
+
+### By condition
+```{r}
+ASV_Cpermanova_res <- adonis2(asv_BCdiss ~ CONDITION, data = metadata, permutations = 999) #Pr(>F) = 0.802
+
+print(ASV_Cpermanova_res)
+
+```
+
+### By site
+```{r}
+ASV_Spermanova_res <- adonis2(asv_BCdiss ~ SITE, data = metadata, permutations = 999) #Pr(>F) = 0.002 ** p< 0.01
+
+print(ASV_Spermanova_res)
+
+```
+
+Results indicate that bacterial composition differs
+significantly among post-fire categories but not
+between burned and unburned conditions.
+
+
+# Differential Abundance Analysis
+
+Differential abundance analysis was performed using
+the Last Taxonomic Category (LTC) representation
+to identify taxa associated with burned and
+unburned soils.
+
+This analysis reproduces Supplementary Figure 1
+from the manuscript.
+
+
+```{r}
+
+Tax4col <- ASV_nosingle %>%
+  pivot_longer(
+    cols = contains("Site"),         
+    names_to = "Sample",             
+    values_to = "Abundance"          
+  ) %>%
+  group_by(Sample, Genus_filled) %>%
+  summarise(TotalAbundance = sum(Abundance), .groups = "drop") %>%
+  pivot_wider(
+    names_from = Genus_filled,
+    values_from = TotalAbundance,
+    values_fill = 0                 
+  )
+
+head(Tax4col)
+
+```
+
+### Export data
+```{r}
+
+write.csv(
+  Tax4col,
+  "results/tables/taxDifAna.csv"
+)
+
+```
+
+### PREPARE ALDEx2 DATASET
+
+```{r}
+#store samples names order
+sample_names <- Tax4col$Sample
+rownames(Tax4col) <- Tax4col$Sample
+Tax4col <- Tax4col[, -1]
+
+Tax4col <- t(Tax4col)
+
+colnames(Tax4col) <- sample_names
+dim(Tax4col)
+
+```
+
+### VERIFY SAMPLE ORDER
+```{r}
+#define sample names
+rownames(metadata) <- metadata$SAMPLE_ID
+
+all(
+  colnames(Tax4col) %in%
+    rownames(metadata)
+)
+
+```
+### Condition Vector
+
+```{r}
+condition <- metadata[sample_names, "CONDITION"]
+condition
+
+```
+
+#######################################################
+# ALDEx2
+#######################################################
+ 
+```{r}
+
+Tax4col <- round(Tax4col)
+
+aldex_data <- aldex.clr(
+  Tax4col,
+  condition,
+  mc.samples = 128,
+  denom = "all"
+)
+
+```
+
+#######################################################
+# DIFFERENTIAL TESTING
+#######################################################
+
+```{r}
+aldex_effects <- aldex.effect(
+  aldex_data
+)
+
+aldex_test <- aldex.ttest(
+  aldex_data,
+  paired = FALSE
+)
+
+aldex_results <- cbind(
+  aldex_effects,
+  aldex_test
+)
+
+head(aldex_results)
+
+```
+
+#######################################################
+# SIGNIFICANT TAXA
+#######################################################
+```{r}
+significativos <-
+  aldex_results[
+    aldex_results$we.eBH < 0.5,
+  ]
+
+significativos
+
+```
+
+#######################################################
+# SUPPLEMENTARY FIGURE 1
+#######################################################
+
+```{r}
+
+aldex.plot(
+  aldex_results,
+  type = "MA"
+)
+
+```
+
+
+
+
+
+
+
+
+
+
