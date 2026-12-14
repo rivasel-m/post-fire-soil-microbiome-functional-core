@@ -4,7 +4,7 @@ Reproducible workflows for analyzing post-fire soil microbiomes using 16S rRNA a
 
 ## Associated manuscript
 
-**Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes**. 
+**Bacterial association networks and predicted functional profiles in burned and unburned pine–oak forest soils**. 
 
 ## Study overview
 
