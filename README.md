@@ -155,7 +155,7 @@ If you use this repository, please cite:
 
 Rivas-Morales SE et al.
 
-*Integrating predicted functional contributions with microbial network topology reveals ecological reorganization of post-fire soil microbiomes*. 
+*Bacterial association networks and predicted functional profiles in burned and unburned pine–oak forest soils*. 
 
 ---
 
